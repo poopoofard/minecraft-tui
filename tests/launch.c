@@ -247,7 +247,7 @@ static void testbugs(Inst *in, Json *a)
 	CHECK((s = instget(in, "lastTimePlayed")) && strtol(s, NULL, 10) < 60); /* a duration */
 }
 
-#ifdef __sun
+#if defined(__sun) || defined(__FreeBSD__)
 static int countarg(const Strv *sv, const char *arg)
 {
 	size_t i;
@@ -262,7 +262,7 @@ static int countprefix(const Strv *sv, const char *prefix)
 	for (i = 0; i < sv->n; i++) if (!strncmp(sv->v[i], prefix, n)) c++;
 	return c;
 }
-static void suninst(Inst *in, const char *name, const char *ver, const char *mc, const char *lw, const char *java)
+static void lwjinst(Inst *in, const char *name, const char *ver, const char *mc, const char *lw, const char *java)
 {
 	instcreate(in, name, ver, NULL, NULL);
 	putfile(strfmt("%s/patches/net.minecraft.json", in->dir), strfmt(
@@ -271,6 +271,9 @@ static void suninst(Inst *in, const char *name, const char *ver, const char *mc,
 	instset(in, "OverrideJavaLocation", "true");
 	instset(in, "JavaPath", java);
 }
+#endif
+
+#ifdef __sun
 static void testsun(Json *a, const char *java)
 {
 	Inst s3, s2;
@@ -281,7 +284,7 @@ static void testsun(Json *a, const char *java)
 	char *l2 = mkartifact("org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209",
 	    "org/lwjgl/lwjgl/lwjgl/2.9.4-nightly-20150209/lwjgl-2.9.4-nightly-20150209.jar", "lwjgl2");
 
-	suninst(&s3, "Sun LWJGL3", "sun3", mc, l3, java);
+	lwjinst(&s3, "Sun LWJGL3", "sun3", mc, l3, java);
 	CHECK(badargv(&s3, a, LONLINE, NULL, NULL));
 	CHECK(strstr(errstr, "contrib/openindiana/lwjgl.sh") && strstr(errstr, "lwjgl.sh 3.4.3 '"));
 	mkdirs(datapath("lwjgl/3.4.3"));
@@ -303,7 +306,7 @@ static void testsun(Json *a, const char *java)
 	av = mkargv(&s3, a, LONLINE, NULL, NULL);
 	CHECK(countprefix(&av, "-XX:+UseSerialGC") == 0 && countarg(&av, "-XX:+UseG1GC") == 1);
 
-	suninst(&s2, "Sun LWJGL2", "sun2", mc, l2, java);
+	lwjinst(&s2, "Sun LWJGL2", "sun2", mc, l2, java);
 	CHECK(badargv(&s2, a, LONLINE, NULL, NULL));
 	CHECK(strstr(errstr, "contrib/openindiana/lwjgl.sh") && strstr(errstr, "lwjgl.sh 2.9.4 '"));
 	mkdirs(datapath("lwjgl/2.9.4"));
@@ -311,6 +314,75 @@ static void testsun(Json *a, const char *java)
 	CHECK(argidx(&av, strfmt("-Dorg.lwjgl.librarypath=%s", datapath("lwjgl/2.9.4"))) >= 0);
 	CHECK(countprefix(&av, "-Dorg.lwjgl.librarypath=") == 1);
 	CHECK(countarg(&av, "-XX:+UseSerialGC") == 1 && countarg(&av, "-XX:HeapBaseMinAddress=8g") == 1);
+}
+#endif
+
+#ifdef __FreeBSD__
+static void testfreebsd(Json *a, const char *java)
+{
+	Inst f3, f2, f4;
+	Strv av;
+	char *mc = mkartifact("com.mojang:minecraft:bsd", "com/mojang/minecraft/bsd/minecraft-bsd.jar", "bsd");
+	char *l3 = mkartifact("org.lwjgl:lwjgl:3.3.3",
+	    "org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar", "lwjgl3");
+	char *l2 = mkartifact("org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209",
+	    "org/lwjgl/lwjgl/lwjgl/2.9.4-nightly-20150209/lwjgl-2.9.4-nightly-20150209.jar", "lwjgl2");
+	char *l4 = mkartifact("org.lwjgl:lwjgl:3.4.3",
+	    "org/lwjgl/lwjgl/3.4.3/lwjgl-3.4.3.jar", "lwjgl4");
+	char *n4 = mkartifact("org.lwjgl:lwjgl:3.4.3:natives-freebsd",
+	    "org/lwjgl/lwjgl/3.4.3/lwjgl-3.4.3-natives-freebsd.jar", "lwjgl4natives");
+
+	lwjinst(&f3, "BSD LWJGL3", "bsd3", mc, l3, java);
+	CHECK(badargv(&f3, a, LONLINE, NULL, NULL));
+	CHECK(strstr(errstr, "contrib/freebsd/lwjgl.sh") && strstr(errstr, "lwjgl.sh 3.3.3 '"));
+	mkdirs(datapath("lwjgl/3.3.3"));
+	av = mkargv(&f3, a, LONLINE, NULL, NULL);
+	CHECK(argidx(&av, strfmt("-Dorg.lwjgl.librarypath=%s", datapath("lwjgl/3.3.3"))) >= 0);
+	CHECK(countprefix(&av, "-Dorg.lwjgl.librarypath=") == 1);
+	CHECK(countarg(&av, "-Dorg.lwjgl.system.allocator=system") == 1);
+	CHECK(countarg(&av, "-XX:+UseSerialGC") == 0 && countarg(&av, "-XX:HeapBaseMinAddress=8g") == 0);
+	CHECK(countarg(&av, "-Djdk.lang.processReaperUseDefaultStackSize=true") == 0);
+
+	/* options from the user's JvmArgs are not added again */
+	instset(&f3, "OverrideJavaArgs", "true");
+	instset(&f3, "JvmArgs", "-Dorg.lwjgl.system.allocator=custom -Dorg.lwjgl.librarypath=/custom");
+	av = mkargv(&f3, a, LONLINE, NULL, NULL);
+	CHECK(countarg(&av, "-Dorg.lwjgl.librarypath=/custom") == 1 && countprefix(&av, "-Dorg.lwjgl.librarypath=") == 1);
+	CHECK(countarg(&av, "-Dorg.lwjgl.system.allocator=custom") == 1 && countprefix(&av, "-Dorg.lwjgl.system.allocator=") == 1);
+	instset(&f3, "JvmArgs", "-Dorg.lwjgl.librarypath=/custom");
+	av = mkargv(&f3, a, LONLINE, NULL, NULL);
+	CHECK(countprefix(&av, "-Dorg.lwjgl.librarypath=") == 1 && countprefix(&av, "-Dorg.lwjgl.system.allocator=") == 0);
+
+	lwjinst(&f2, "BSD LWJGL2", "bsd2", mc, l2, java);
+	CHECK(badargv(&f2, a, LONLINE, NULL, NULL));
+	CHECK(strstr(errstr, "contrib/freebsd/lwjgl.sh") && strstr(errstr, "lwjgl.sh 2.9.4 '"));
+	mkdirs(datapath("lwjgl/2.9.4"));
+	av = mkargv(&f2, a, LONLINE, NULL, NULL);
+	CHECK(argidx(&av, strfmt("-Dorg.lwjgl.librarypath=%s", datapath("lwjgl/2.9.4"))) >= 0);
+	CHECK(countprefix(&av, "-Dorg.lwjgl.librarypath=") == 1);
+	CHECK(countarg(&av, "-Dorg.lwjgl.system.allocator=system") == 1);
+	CHECK(countarg(&av, "-XX:+UseSerialGC") == 0 && countarg(&av, "-XX:HeapBaseMinAddress=8g") == 0);
+	CHECK(countarg(&av, "-Djdk.lang.processReaperUseDefaultStackSize=true") == 0);
+
+	/* LWJGL 3.3.4 and newer have their natives as a jar, no directory needed */
+	CHECK(!exists(datapath("lwjgl/3.4.3")));
+	lwjinst(&f4, "BSD LWJGL4", "bsd4", mc, strfmt("%s,%s", l4, n4), java);
+	if (exists("/usr/local/lib/libopenal.so.1")) {
+		av = mkargv(&f4, a, LONLINE, NULL, NULL);
+		CHECK(countarg(&av, "-Dorg.lwjgl.openal.libname=/usr/local/lib/libopenal.so.1") == 1);
+	} else {
+		CHECK(badargv(&f4, a, LONLINE, NULL, NULL) && strstr(errstr, "openal-soft"));
+	}
+	instset(&f4, "OverrideJavaArgs", "true");
+	instset(&f4, "JvmArgs", "-Dorg.lwjgl.openal.libname=/custom");
+	av = mkargv(&f4, a, LONLINE, NULL, NULL);
+	CHECK(countprefix(&av, "-Dorg.lwjgl.openal.libname=") == 1);
+	CHECK(!countprefix(&av, "-Dorg.lwjgl.librarypath="));
+	CHECK(!countprefix(&av, "-Dorg.lwjgl.system.allocator="));
+	CHECK(countarg(&av, "-XX:+UseSerialGC") == 0 && countarg(&av, "-XX:HeapBaseMinAddress=8g") == 0);
+	CHECK(countarg(&av, "-Djdk.lang.processReaperUseDefaultStackSize=true") == 0);
+	CHECK(strstr(nextarg(&av, "-cp"), "lwjgl-3.4.3-natives-freebsd.jar"));
+	CHECK(!exists(datapath("lwjgl/3.4.3")));
 }
 #endif
 
@@ -371,6 +443,8 @@ int main(void)
 	testbugs(&in, a);
 #ifdef __sun
 	testsun(a, java);
+#elif defined(__FreeBSD__)
+	testfreebsd(a, java);
 #endif
 	rmrf(root);
 	return 0;

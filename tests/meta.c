@@ -116,13 +116,30 @@ main_test(void)
 	"rtifact\":{\"url\":\"fu\"}}}],\"jarMods\":[{\"name\":\"j:mod:1.0\",\"downloads\":{\"artifact\":{\""
 	"url\":\"jm\"}}}],\"+agents\":[{\"name\":\"a:ag:1.0\",\"downloads\":{\"artifact\":{\"url\":\"ag\"}}"
 	",\"argument\":\"f=b\"}]}");
+	cache("test.lwjgl", "1", strfmt("{\"order\":7,\"libraries\":["
+	    "{\"name\":\"org.lwjgl:lwjgl-freetype:3.4.3\",\"downloads\":{\"artifact\":{\"url\":\"uj\"}}},"
+	    "{\"name\":\"org.lwjgl:lwjgl-freetype-natives-linux:3.4.3-mojang-2.15.0.3\","
+	    "\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux\"}}],"
+	    "\"downloads\":{\"artifact\":{\"url\":\"ulf\",\"sha1\":\"%s\",\"size\":42}}},"
+	    "{\"name\":\"org.lwjgl:lwjgl-freetype-natives-linux:3.4.1\","
+	    "\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux\"}}],"
+	    "\"downloads\":{\"artifact\":{\"url\":\"ulf1\"}}},"
+	    "{\"name\":\"org.lwjgl:lwjgl-natives-linux:3.4.1\","
+	    "\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux\"}}],"
+	    "\"downloads\":{\"artifact\":{\"url\":\"uln\"}}},"
+	    "{\"name\":\"org.lwjgl:lwjgl-glfw-natives-linux:3.3.3\","
+	    "\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux\"}}],"
+	    "\"downloads\":{\"artifact\":{\"url\":\"ulg\"}}},"
+	    "{\"name\":\"org.lwjgl:lwjgl-opengl-natives-linux-arm64:3.4.1\","
+	    "\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"linux-arm64\"}}],"
+	    "\"downloads\":{\"artifact\":{\"url\":\"ula\"}}}]}", hash));
 	putf(strfmt("%s/patches/test.patch.json", in.dir), "{\"order\":6,\"+traits\":[\"pT\"],"
 	    "\"libraries\":[{\"name\":\"e:pat:9.9\",\"downloads\":{\"artifact\":{\"url\":\"up\"}}}]}");
 	putf(strfmt("%s/mmc-pack.json", in.dir), "{\"formatVersion\":1,\"components\":["
 	    "{\"uid\":\"net.minecraft\",\"version\":\"1.20.1-test\"},"
 	    "{\"uid\":\"org.lwjgl3\",\"version\":\"3.4.0\",\"dependencyOnly\":true},"
 	    "{\"uid\":\"org.lwjgl\",\"version\":\"9.9.9\"},{\"uid\":\"test.mod\",\"version\":\"1.0\"},"
-	    "{\"uid\":\"test.patch\",\"version\":\"9.9\"}]}");
+	    "{\"uid\":\"test.lwjgl\",\"version\":\"1\"},{\"uid\":\"test.patch\",\"version\":\"9.9\"}]}");
 	CHECK(resolve(&p, &in) == 0);
 	CHECK(!strcmp(p.mcver, "1.20.1-test") && !strcmp(p.mctype, "release"));
 	CHECK(!strcmp(p.mainclass, "m.Main") && !strcmp(p.mcargs, "--gameDir ${game_directory}"));
@@ -142,8 +159,8 @@ main_test(void)
 	CHECK(haslib(&p, "t/b/1.0/b-1.0-x.jar", "ux") && haslib(&p, "t/b/1.0/b-1.0-y.jar", "uy"));
 	CHECK(haslib(&p, "r/ok/1.0/ok-1.0.jar", "u"));
 	CHECK(!haslib(&p, "r/dd/1.0/dd-1.0.jar", NULL));
-#if defined(__sun)
-	/* meta.c matches rules against solaris-x86_64/solaris, not linux */
+#if defined(__sun) || defined(__FreeBSD__)
+	/* meta.c matches rules against the OS it was built for, not linux */
 	CHECK(haslib(&p, "r/ld/1.0/ld-1.0.jar", "u"));
 	CHECK(!haslib(&p, "r/x/1.0/x-1.0.jar", NULL) && !haslib(&p, "r/arm/1.0/arm-1.0.jar", NULL));
 #else
@@ -162,6 +179,9 @@ main_test(void)
 #if defined(__sun)
 	s = datapath("libraries/n/np/1.0/np-1.0-natives-solaris-64.jar");
 	CHECK(strvhas(&p.natives, s) && dlfind(&p.dls, s) && !strcmp(dlfind(&p.dls, s)->url, "un3"));
+#elif defined(__FreeBSD__)
+	/* the test library has no freebsd natives */
+	CHECK(p.natives.n == 0);
 #else
 	s = datapath("libraries/n/np/1.0/np-1.0-natives-linux-64.jar");
 	CHECK(strvhas(&p.natives, s) && dlfind(&p.dls, s));
@@ -189,6 +209,40 @@ main_test(void)
 	CHECK(strvhas(&p.jvmargs, strfmt("-javaagent:%s=f=b", s)) && dlfind(&p.dls, s));
 	s = datapath("libraries/com/mojang/minecraft/1.20.1-test/minecraft-1.20.1-test-client.jar");
 	CHECK(p.mainjar && !strcmp(p.mainjar, s) && !strvhas(&p.classpath, s) && dlfind(&p.dls, s));
+	CHECK(haslib(&p, "org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3.jar", "uj"));
+#if defined(__FreeBSD__) && (defined(__x86_64__) || defined(__amd64__))
+	s = datapath("libraries/org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3-natives-freebsd.jar");
+	CHECK(haslib(&p, "org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3-natives-freebsd.jar",
+	    "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3-natives-freebsd.jar") &&
+	    (ai = dlfind(&p.dls, s)) && !ai->sum && ai->size == 0);
+	CHECK(!haslib(&p, "org/lwjgl/lwjgl-freetype/3.4.1/lwjgl-freetype-3.4.1-natives-freebsd.jar", NULL));
+	CHECK(!haslib(&p, "org/lwjgl/lwjgl-freetype-natives-linux/3.4.3-mojang-2.15.0.3/"
+	    "lwjgl-freetype-natives-linux-3.4.3-mojang-2.15.0.3.jar", NULL));
+	s = datapath("libraries/org/lwjgl/lwjgl/3.4.1/lwjgl-3.4.1-natives-freebsd.jar");
+	CHECK(haslib(&p, "org/lwjgl/lwjgl/3.4.1/lwjgl-3.4.1-natives-freebsd.jar",
+	    "https://repo1.maven.org/maven2/org/lwjgl/lwjgl/3.4.1/lwjgl-3.4.1-natives-freebsd.jar") &&
+	    (ai = dlfind(&p.dls, s)) && !ai->sum && ai->size == 0);
+	CHECK(!haslib(&p, "org/lwjgl/lwjgl-natives-linux/3.4.1/lwjgl-natives-linux-3.4.1.jar", NULL));
+	CHECK(!haslib(&p, "org/lwjgl/lwjgl-glfw/3.3.3/lwjgl-glfw-3.3.3-natives-freebsd.jar", NULL) &&
+	    !haslib(&p, "org/lwjgl/lwjgl-glfw-natives-linux/3.3.3/lwjgl-glfw-natives-linux-3.3.3.jar", NULL));
+	CHECK(!haslib(&p, "org/lwjgl/lwjgl-opengl/3.4.1/lwjgl-opengl-3.4.1-natives-freebsd.jar", NULL) &&
+	    !haslib(&p, "org/lwjgl/lwjgl-opengl-natives-linux-arm64/3.4.1/"
+	    "lwjgl-opengl-natives-linux-arm64-3.4.1.jar", NULL));
+#elif defined(__linux__) && (defined(__x86_64__) || defined(__amd64__))
+	s = datapath("libraries/org/lwjgl/lwjgl-freetype-natives-linux/3.4.3-mojang-2.15.0.3/"
+	    "lwjgl-freetype-natives-linux-3.4.3-mojang-2.15.0.3.jar");
+	CHECK(haslib(&p, "org/lwjgl/lwjgl-freetype-natives-linux/3.4.3-mojang-2.15.0.3/"
+	    "lwjgl-freetype-natives-linux-3.4.3-mojang-2.15.0.3.jar", "ulf") &&
+	    (ai = dlfind(&p.dls, s)) && !strcmp(ai->sum, hash) && ai->size == 42);
+	CHECK(!haslib(&p, "org/lwjgl/lwjgl-freetype-natives-linux/3.4.1/"
+	    "lwjgl-freetype-natives-linux-3.4.1.jar", NULL));
+	CHECK(!haslib(&p, "org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3-natives-freebsd.jar", NULL));
+	CHECK(haslib(&p, "org/lwjgl/lwjgl-natives-linux/3.4.1/lwjgl-natives-linux-3.4.1.jar", "uln"));
+	CHECK(haslib(&p, "org/lwjgl/lwjgl-glfw-natives-linux/3.3.3/lwjgl-glfw-natives-linux-3.3.3.jar",
+	    "ulg"));
+	CHECK(!haslib(&p, "org/lwjgl/lwjgl-opengl-natives-linux-arm64/3.4.1/"
+	    "lwjgl-opengl-natives-linux-arm64-3.4.1.jar", NULL));
+#endif
 	obj = datapath("assets/objects/01/%s", hash);
 	putf(datapath("assets/indexes/5-test.json"), "{\"virtual\":true,\"objects\":{\"sounds/a.ogg\":"
 	    "{\"hash\":\"0123456789abcdef0123456789abcdef01234567\",\"size\":3}}}");

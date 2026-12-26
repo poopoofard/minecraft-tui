@@ -28,6 +28,9 @@ void
 javalist(Javas *js)
 {
 	static const char *const dirs[] = {
+#ifdef __FreeBSD__
+		"/usr/local/openjdk*",
+#endif
 		"/usr/lib/jvm/*", "/usr/jdk/instances/*", "%s/.jdks/*", "%s/.sdkman/candidates/java/*"
 	};
 	const char *home = getenv("HOME"), *path = getenv("PATH"), *dir, *real;

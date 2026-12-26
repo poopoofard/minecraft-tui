@@ -8,8 +8,10 @@
 
 /* util.c */
 #define LEN(a) (sizeof(a) / sizeof(*(a)))
+#ifndef MAX /* some systems have them in <sys/param.h> */
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
+#endif
 #define NORETURN __attribute__((noreturn))
 /* append an item to any zero-initialised struct { T *v; size_t n; } */
 #define PUSH(a, ...) ((a)->v = xrealloc((a)->v, ((a)->n + 1) * sizeof *(a)->v), \
@@ -284,7 +286,7 @@ typedef struct {
 } Javas;
 
 Java javaprobe(const char *path);
-/* all in datadir/java, /usr/lib/jvm, /usr/jdk/instances, ~/.jdks, ~/.sdkman, $JAVA_HOME and $PATH */
+/* all in datadir/java, /usr/lib/jvm, /usr/jdk/instances, /usr/local (FreeBSD), ~/.jdks, ~/.sdkman, $JAVA_HOME and $PATH */
 void javalist(Javas *js);
 /* one for the first of the majors (JSON array) there is one for. Failing that, and
  * if autojava (config.h) is set, a runtime downloaded by javainstall(). */

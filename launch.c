@@ -76,7 +76,13 @@ joinargs(Strv *sv, const Profile *p, const char *world, const char *server)
 	}
 }
 
-#ifdef __sun
+#if defined(__sun) || defined(__FreeBSD__)
+#ifdef __FreeBSD__
+#define LWJGL_SH "contrib/freebsd/lwjgl.sh"
+#else
+#define LWJGL_SH "contrib/openindiana/lwjgl.sh"
+#endif
+
 static int
 hasarg(const Strv *sv, const char *start, const char *part)
 {
@@ -88,21 +94,15 @@ hasarg(const Strv *sv, const char *start, const char *part)
 	return 0;
 }
 
-/* nobody publishes natives of LWJGL for illumos, use those of contrib/openindiana/lwjgl.sh */
+/* nobody publishes natives of LWJGL for illumos, nor of old versions for FreeBSD;
+ * use those of the script */
 static void
-sunargs(Strv *sv, const Profile *p)
+lwjglargs(Strv *sv, const Profile *p)
 {
 	static const char lw[] = "/org/lwjgl/lwjgl/";
 	const char *s, *ver, *dir;
 	size_t i, n;
 
-	if (!hasarg(sv, "-XX:+Use", "GC")) /* G1 of OpenJDK 21 crashes */
-		strvpush(sv, "-XX:+UseSerialGC");
-	/* malloc() cannot grow past a heap in the low addresses */
-	if (!hasarg(sv, "-XX:HeapBaseMinAddress=", ""))
-		strvpush(sv, "-XX:HeapBaseMinAddress=8g");
-	/* the options of Minecraft 26 leave no stack to the small default */
-	ADD(sv, "-Djdk.lang.processReaperUseDefaultStackSize=true", "-Dorg.lwjgl.system.allocator=system");
 	for (i = 0; i < p->classpath.n && !hasarg(sv, "-Dorg.lwjgl.librarypath=", ""); i++) {
 		if (!(s = strstr(p->classpath.v[i], lw)))
 			continue;
@@ -113,11 +113,50 @@ sunargs(Strv *sv, const Profile *p)
 		ver = substrdup(s, n);
 		dir = datapath(strfmt("lwjgl/%s", ver));
 		if (!exists(dir))
-			err("no LWJGL natives, run contrib/openindiana/lwjgl.sh %s '%s'",
+			err("no LWJGL natives, run " LWJGL_SH " %s '%s'",
 			    ver, strrepl(dir, "'", "'\\''"));
 		strvpush(sv, strfmt("-Dorg.lwjgl.librarypath=%s", dir));
 	}
 }
+
+#ifdef __sun
+static void
+sunargs(Strv *sv, const Profile *p)
+{
+	if (!hasarg(sv, "-XX:+Use", "GC")) /* G1 of OpenJDK 21 crashes */
+		strvpush(sv, "-XX:+UseSerialGC");
+	/* malloc() cannot grow past a heap in the low addresses */
+	if (!hasarg(sv, "-XX:HeapBaseMinAddress=", ""))
+		strvpush(sv, "-XX:HeapBaseMinAddress=8g");
+	/* the options of Minecraft 26 leave no stack to the small default */
+	ADD(sv, "-Djdk.lang.processReaperUseDefaultStackSize=true", "-Dorg.lwjgl.system.allocator=system");
+	lwjglargs(sv, p);
+}
+#endif
+
+#ifdef __FreeBSD__
+static void
+bsdargs(Strv *sv, const Profile *p)
+{
+	static const char openal[] = "/usr/local/lib/libopenal.so.1";
+	size_t i;
+
+	for (i = 0; i < p->classpath.n && !hassuffix(p->classpath.v[i], "-natives-freebsd.jar"); i++)
+		;
+	if (i < p->classpath.n) { /* all there, but the OpenAL of LWJGL lacks a library and does not load */
+		if (hasarg(sv, "-Dorg.lwjgl.openal.libname=", ""))
+			return;
+		if (!exists(openal))
+			err("no OpenAL, install the package openal-soft");
+		strvpush(sv, strfmt("-Dorg.lwjgl.openal.libname=%s", openal));
+		return;
+	}
+	/* the natives of the script have no jemalloc */
+	if (!hasarg(sv, "-Dorg.lwjgl.system.allocator=", "") && !hasarg(sv, "-Dorg.lwjgl.librarypath=", ""))
+		strvpush(sv, "-Dorg.lwjgl.system.allocator=system");
+	lwjglargs(sv, p);
+}
+#endif
 #endif
 
 void
@@ -172,6 +211,8 @@ launchargv(Strv *sv, const Inst *in, const Json *a, int mode, const char *world,
 		strvadd(sv, (const char **)p.jvmargs.v);
 #ifdef __sun
 	sunargs(sv, &p);
+#elif defined(__FreeBSD__)
+	bsdargs(sv, &p);
 #endif
 	if (p.jarmods.n || strvhas(&p.traits, "legacyFML"))
 		ADD(sv, "-Dfml.ignoreInvalidMinecraftCertificates=true", "-Dfml.ignorePatchDiscrepancies=true");

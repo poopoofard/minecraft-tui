@@ -156,7 +156,7 @@ main(void)
 	buf = readfile(fs, &len);
 	url = strfmt("%s/test17.zip", base);
 	metainfo(17, "adoptium17", "archive", url, sha1s(buf, len));
-#if defined(__sun)
+#if defined(__sun) || defined(__FreeBSD__)
 	/* java.c refuses to install Linux runtimes on other systems */
 	(void)prev; (void)st; (void)mkzip;
 	CHECK(installfails(17) && strstr(errstr, "no Java 17 runtime") &&

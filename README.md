@@ -80,6 +80,43 @@ an instance are missing. LWJGL complains about incompatible versions because
 these are not its own builds; that is harmless. Without a graphics driver use low
 video settings.
 
+### FreeBSD
+
+	pkg install pkgconf curl
+
+then uncomment the FreeBSD lines at the end of `config.mk` and build as above.
+`make check` also needs the packages `gmake` and `gcc`: `gmake check CC=gcc`. Java
+runtimes are not downloaded there, install the one your version of Minecraft
+needs; 1.13 does not work:
+
+| Minecraft        | Java        | LWJGL |
+|------------------|-------------|-------|
+| 1.0 - 1.12.2     | `openjdk8`  | 2.9.4 |
+| 1.14 - 1.14.2    | `openjdk8`  | 3.2.1 |
+| 1.14.3 - 1.16.5  | `openjdk8`  | 3.2.2 |
+| 1.17 - 1.18.2    | `openjdk17` | 3.2.2 |
+| 1.19 - 1.20.1    | `openjdk17` | 3.3.1 |
+| 1.20.2 - 1.20.4  | `openjdk17` | 3.3.2 |
+| 1.20.5 - 1.21.11 | `openjdk21` | 3.3.3 |
+| 26.1 and newer   | `openjdk25` | -     |
+
+Since 26.1 only `openal-soft` is needed besides Java on amd64: the launcher
+downloads the natives that LWJGL publishes for FreeBSD. The older versions of
+LWJGL have none, so get them with the version from the table, for 1.21 for
+example:
+
+	pkg install openjdk21 glfw openal-soft freetype2
+	contrib/freebsd/lwjgl.sh 3.3.3
+
+For 2.9.4 the script only needs the packages `lwjgl` and `openal-soft`. The
+launcher finds the result on its own, and says what to run when it is missing.
+LWJGL complains about incompatible versions of these builds; that is harmless.
+LWJGL 3 only works on amd64.
+
+Without a graphics driver, as in most virtual machines, Minecraft 26.3 and newer
+find no "matching GLX visual" unless `SDL_VIDEO_FORCE_EGL=1` is in the
+environment.
+
 ## Running
 
 	minecraft-tui

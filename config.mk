@@ -25,3 +25,10 @@ CC = cc
 #PKGS = libcurl libarchive libcrypto
 #INCS = -I/usr/include/ncurses `$(PKG_CONFIG) --cflags $(PKGS)`
 #LIBS = -lncursesw -lsocket `$(PKG_CONFIG) --libs $(PKGS)`
+
+# FreeBSD, uncomment
+# its headers hide too much from _XOPEN_SOURCE and use _Generic
+#CPPFLAGS = -Wno-c11-extensions -DNCURSES_WIDECHAR=1 -DVERSION=\"$(VERSION)\"
+# libarchive is in the base system, without a .pc file
+#PKGS = ncursesw libcurl libcrypto
+#LIBS = -larchive `$(PKG_CONFIG) --libs $(PKGS)`

@@ -7,6 +7,13 @@
 #if defined(__sun) /* nobody has natives for it, but those of linux are of no use */
 #define OS "solaris-x86_64"
 #define LEGACYOS "solaris"
+#elif defined(__FreeBSD__)
+#ifdef __aarch64__
+#define OS "freebsd-arm64"
+#else
+#define OS "freebsd-x86_64"
+#endif
+#define LEGACYOS "freebsd"
 #elif defined(__aarch64__)
 #define OS "linux-arm64"
 #define LEGACYOS "" /* plain "linux" means x86 */
@@ -220,6 +227,27 @@ vercmp(const char *a, const char *b)
 	return (unsigned char)*a - (unsigned char)*b;
 }
 
+#if defined(__FreeBSD__) && defined(__x86_64__)
+/* LWJGL has natives for FreeBSD since 3.3.4, but the metadata only lists those of linux */
+static const Json *
+bsdlib(const Json *lib)
+{
+	static const char suffix[] = "-natives-linux";
+	char *name[5];
+	Json *new;
+
+	splitname(lib, name);
+	if (strcmp(name[0], "org.lwjgl") || !hassuffix(name[1], suffix) || vercmp(name[2], "3.3.4") < 0)
+		return lib;
+	new = jnew(JOBJ, NULL);
+	jsets(new, "name", strfmt("org.lwjgl:%s:%s:natives-freebsd",
+	                          substrdup(name[1], strlen(name[1]) - strlen(suffix)),
+	                          substrdup(name[2], strcspn(name[2], "-")))); /* some are "-mojang" */
+	jsets(new, "url", "https://repo1.maven.org/maven2");
+	return new;
+}
+#endif
+
 /* of the same library the newest version is used */
 static void
 addlib(Libs *ls, const Inst *in, const Json *lib)
@@ -230,6 +258,9 @@ addlib(Libs *ls, const Inst *in, const Json *lib)
 	Lib new = { 0 };
 	size_t i;
 
+#if defined(__FreeBSD__) && defined(__x86_64__)
+	lib = bsdlib(lib);
+#endif
 	if (!allowed(lib))
 		return;
 	splitname(lib, name);
