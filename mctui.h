@@ -325,7 +325,7 @@ void launchargv(Strv *argv, const Inst *in, const Json *a, int mode, const char 
  * for the game to exit, otherwise a new process does that, with the output in <instdir>/mctui.log. */
 void launch(const Inst *in, const Json *a, int mode, const char *world, const char *server, int fg);
 pid_t launchpid(const Inst *in); /* of the process looking after a running game, or 0 */
-void launchkill(const Inst *in);
+void launchkill(const Inst *in); /* ask it to quit, after killwait (config.h) seconds or the second time force it */
 
 /* modrinth.c */
 /* Lists as the API returns them. kind is one of the above or CLAST for modpacks. With in only

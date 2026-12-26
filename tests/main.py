@@ -439,6 +439,35 @@ def launch(root, exe):
     finally: p.close()
 
 
+def kill_hanging(root, exe):
+    """games that ignore SIGTERM: killed after a while, at once by a second K, and when started without the interface"""
+    data = os.path.join(root, "data"); os.makedirs(data, exist_ok=True); fpid = os.path.join(root, "fake.pid")
+    java = fakejdk(root, '#!/bin/sh\ntrap "" TERM\necho $$ > "$FAKE_PID"\nexec sleep 60\n') + "/bin/java"
+    d, g = mkinst(data, "Play", "Play", "1.20.1", cfg="JavaPath=" + java + "\nOverrideJavaLocation=true\n"
+                  + "OverrideCommands=true\nPostExitCommand=echo POST >> post.log\n")
+    mk(d + "/patches/net.minecraft.json", json.dumps(PATCH))
+    env = E(root, FAKE_PID=fpid)
+    p = P(exe, ["-d", data], env)
+    try:
+        p.ok(lambda q: "Play" in q.text())
+        for n, how in enumerate(("wait", "twice", "cli")):
+            if os.path.exists(fpid): os.unlink(fpid)
+            if how == "cli": c = subprocess.Popen([exe, "-d", data, "-l", "Play", "-D"], env={**os.environ, **env}, stderr=subprocess.DEVNULL)
+            else: p.send("D"); p.ok(lambda q: "started Play" in q.text())
+            p.ok(lambda q: os.path.exists(fpid) and open(fpid).read().strip() and "running" in q.text())
+            pid = int(open(fpid).read()); t = time.time()
+            p.send("K"); p.send("y"); p.ok(lambda q: "stopping Play" in q.text())
+            if how != "wait": time.sleep(0.5); os.kill(pid, 0); p.send("K"); p.send("y")
+            p.ok(lambda q: "running" not in q.text(), 15); t = time.time() - t
+            assert (9 < t < 14) if how == "wait" else t < 5, (how, t)
+            try: os.kill(pid, 0); raise AssertionError("still alive: " + how)
+            except ProcessLookupError: pass
+            if how == "cli": assert c.wait(5) == 1
+            assert open(g + "/post.log").read().count("POST") == n + 1, how
+        p.send("q"); assert p.exited() and p.rc == 0
+    finally: p.close()
+
+
 def import_export(root, exe):
     data, a, b, ag, bg = mkbase(root)
     p = P(exe, ["-d", data], E(root))
@@ -557,7 +586,7 @@ def main():
     tmp = tempfile.mkdtemp(dir=os.path.join(ROOT, "tmp"), prefix="main-test-")
     try:
         exe = build(tmp)
-        tests = [cli, core, instops, content, settings, accounts, java_screen, create, launch, import_export, small,
+        tests = [cli, core, instops, content, settings, accounts, java_screen, create, launch, kill_hanging, import_export, small,
                  open_folder_mkdir, java_traversal, create_empty_name, loader_without_mcver]
         fails = []
         with cf.ThreadPoolExecutor(max_workers=len(tests)) as pool:

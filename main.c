@@ -503,9 +503,10 @@ instkey(const Inst *in, int c)
 		play(in, c == '\n' ? LONLINE : c == 'O' ? LOFFLINE : LDEMO, NULL);
 	else if (c == 'l' || c == KEY_RIGHT)
 		screen(instscreen, (void *)in->id);
-	else if (c == 'K')
+	else if (c == 'K') {
 		launchkill(in);
-	else if (c == 'd')
+		uimsg(ColNorm, "stopping %s, by force in %d s or if you press K again", in->name, killwait);
+	} else if (c == 'd')
 		instdelete(in);
 	else if (c == 'r')
 		instset(in, "name", uiprompt("Name: ", in->name));

@@ -14,6 +14,8 @@ typedef struct {
 	int fg;
 } Game;
 
+static volatile sig_atomic_t child; /* the running game or command */
+
 /* value of a setting whose Override... switch is on, or NULL */
 static char *
 setting(const Inst *in, const char *override, const char *key)
@@ -161,6 +163,21 @@ launchargv(Strv *sv, const Inst *in, const Json *a, int mode, const char *world,
 	setenv("INST_JAVA", java.path, 1); /* for the user's commands */
 }
 
+/* SIGTERM asks the game to quit; if it hangs doing that, or on a second one, it is killed */
+static void
+stop(int sig)
+{
+	int olderr = errno;
+
+	if (!child)
+		return;
+	if (sig == SIGALRM || alarm(killwait))
+		sig = SIGKILL;
+	if (kill(-child, sig) < 0)
+		kill(child, sig); /* no group of its own */
+	errno = olderr;
+}
+
 /* run a program in the game directory; its output goes to ours */
 static void
 spawn(const Inst *in, char *const *argv)
@@ -174,13 +191,18 @@ spawn(const Inst *in, char *const *argv)
 		signal(SIGTERM, SIG_DFL);
 		signal(SIGINT, SIG_DFL);
 		signal(SIGPIPE, SIG_DFL);
+		if (getsid(0) == getppid()) /* on a terminal it has to stay in the foreground */
+			setpgid(0, 0);
 		if (chdir(in->gamedir) == 0)
 			execvp(argv[0], argv);
 		fprintf(stderr, "%s: %s\n", argv[0], strerror(errno));
 		_exit(127);
 	}
+	child = pid;
 	while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
 		;
+	child = 0;
+	alarm(0);
 	if (WIFSIGNALED(st))
 		err("%s was killed by signal %d", argv[0], WTERMSIG(st));
 	if (WEXITSTATUS(st))
@@ -227,8 +249,9 @@ supervise(void *arg)
 		for (i = 0; i < g->argv.n; i++)
 			dprintf(1, "%s\n", g->token ? strrepl(g->argv.v[i], g->token, "<token>") : g->argv.v[i]);
 	}
-	signal(SIGTERM, SIG_IGN); /* these are for the game */
-	signal(SIGINT, SIG_IGN);
+	signal(SIGTERM, stop);
+	signal(SIGALRM, stop);
+	signal(SIGINT, SIG_IGN); /* for the game */
 	setenv("INST_NAME", in->name, 1);
 	setenv("INST_ID", in->id, 1);
 	setenv("INST_DIR", in->dir, 1);
@@ -283,6 +306,6 @@ launchkill(const Inst *in)
 
 	if (!pid)
 		err("%s is not running", in->name);
-	if (kill(-pid, SIGTERM) < 0)
+	if (kill(pid, SIGTERM) < 0)
 		syserr("kill");
 }

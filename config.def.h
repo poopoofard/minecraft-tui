@@ -21,6 +21,7 @@ static const char *msaclientid = "";
 static const int minmem        = 512;   /* MiB, instances can override */
 static const int maxmem        = 4096;
 static const char *jvmargs     = "";
+static const int killwait      = 10;    /* seconds a killed game has to quit by itself */
 static const int autojava      = 1;     /* download a matching runtime if none is installed */
 
 /* programs; the file or directory is appended as the last argument */
