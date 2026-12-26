@@ -6,7 +6,7 @@ PREFIX = /usr/local
 MANPREFIX = $(PREFIX)/share/man
 
 PKG_CONFIG = pkg-config
-PKGS = ncursesw libcurl libarchive
+PKGS = ncursesw libcurl libarchive libcrypto
 
 INCS = `$(PKG_CONFIG) --cflags $(PKGS)`
 LIBS = `$(PKG_CONFIG) --libs $(PKGS)`

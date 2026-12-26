@@ -3,5 +3,6 @@ config.h
 minecraft-tui
 *.tar.gz
 tests/*
-!tests/*.c
+!tests/*.[ch]
+!tests/*.py
 /tmp/

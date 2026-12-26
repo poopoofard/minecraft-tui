@@ -6,9 +6,8 @@ include config.mk
 
 LIB = util.o json.o net.o zip.o inst.o content.o meta.o java.o auth.o launch.o modrinth.o
 OBJ = $(LIB) ui.o main.o
-HDR = auth.h content.h inst.h java.h json.h launch.h meta.h modrinth.h net.h ui.h util.h zip.h
 TESTS = tests/util tests/json tests/net tests/zip tests/inst tests/content tests/meta \
-	tests/auth tests/launch tests/modrinth
+	tests/java tests/auth tests/launch tests/modrinth
 
 all: minecraft-tui
 
@@ -18,24 +17,31 @@ config.h:
 .c.o:
 	$(CC) -c $(CFLAGS) -o $@ $<
 
-$(OBJ): config.h config.mk $(HDR)
+$(OBJ): config.h config.mk mctui.h
 
 minecraft-tui: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(LDFLAGS)
 
-$(TESTS): $(LIB)
-	$(CC) $(CFLAGS) -I. -o $@ $@.c $(LIB) $(LDFLAGS)
+.c:
+	$(CC) $(CFLAGS) -std=gnu99 -Wno-pedantic -o $@ $< $(LIB) $(LDFLAGS)
+
+$(TESTS): $(LIB) tests/test.h
 
 check: $(TESTS)
 	@for t in $(TESTS); do echo "$$t"; ./$$t || exit 1; done
+
+# drive the interface in a pseudo terminal
+check-ui:
+	python3 tests/ui.py
+	python3 tests/main.py
 
 clean:
 	rm -f minecraft-tui $(OBJ) $(TESTS) minecraft-tui-$(VERSION).tar.gz
 
 dist: clean
 	mkdir -p minecraft-tui-$(VERSION)
-	cp -R LICENSE README.md Makefile config.mk config.def.h minecraft-tui.1 *.c \
-		$(HDR) tests minecraft-tui-$(VERSION)
+	cp -R LICENSE README.md Makefile config.mk config.def.h mctui.h minecraft-tui.1 *.c \
+		tests minecraft-tui-$(VERSION)
 	tar -czf minecraft-tui-$(VERSION).tar.gz minecraft-tui-$(VERSION)
 	rm -rf minecraft-tui-$(VERSION)
 
@@ -49,4 +55,4 @@ install: all
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/minecraft-tui $(DESTDIR)$(MANPREFIX)/man1/minecraft-tui.1
 
-.PHONY: all check clean dist install uninstall
+.PHONY: all check check-ui clean dist install uninstall

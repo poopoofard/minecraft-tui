@@ -1,15 +1,9 @@
 /* See LICENSE file for copyright and license details. */
-#include <errno.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "util.h"
-#include "json.h"
-#include "zip.h"
-#include "inst.h"
+#include "mctui.h"
 
 const Loader loaders[] = {
 	{ "net.fabricmc.fabric-loader", "Fabric", "fabric" },
@@ -19,970 +13,338 @@ const Loader loaders[] = {
 	{ NULL, NULL, NULL }
 };
 
-static const Loader *
-loaderfind(const char *s, int slug)
+/* by uid or modrinth name */
+const Loader *
+loaderby(const char *s)
 {
-	int i;
+	const Loader *l;
 
-	if (!s)
-		return NULL;
-	for (i = 0; loaders[i].uid; i++)
-		if (!strcmp(slug ? loaders[i].slug : loaders[i].uid, s))
-			return &loaders[i];
+	for (l = loaders; l->uid; l++)
+		if (streq(s, l->uid) || streq(s, l->slug))
+			return l;
 	return NULL;
 }
 
-const Loader *
-loaderbyuid(const char *uid)
-{
-	return loaderfind(uid, 0);
-}
-
-const Loader *
-loaderbyslug(const char *slug)
-{
-	return loaderfind(slug, 1);
-}
-
-static char *
-instdir(const char *id)
-{
-	return datapath("instances/%s", id);
-}
-
-static int
-validid(const char *id)
-{
-	return id && *id && strcmp(id, ".") && strcmp(id, "..") &&
-	       !strchr(id, '/') && safepath(id);
-}
-
-static char *
-mkid(const char *name)
-{
-	size_t i, n = strlen(name);
-	char *id;
-	unsigned char c;
-
-	id = xcalloc((n > 200 ? 200 : n) + 9, 1);
-	for (i = 0; i < n && i < 200; i++) {
-		c = (unsigned char)name[i];
-		id[i] = c < 0x20 || c == 0x7f || c == '/' || c == '\\' ?
-		        '-' : (char)c;
-	}
-	if (!*id || !strcmp(id, ".") || !strcmp(id, ".."))
-		strcpy(id, "instance");
-	else if (*id == '.')
-		id[0] = '-';
-	return id;
-}
-
+/* an unused directory name resembling name */
 static char *
 newid(const char *name)
 {
-	char *base = mkid(name), *id, *path;
+	char *base = substrdup(name, MIN(strlen(name), 200)), *p, *id;
 	struct stat st;
-	int n;
+	int i;
 
-	for (n = 0; n <= 100000; n++) {
-		id = n ? strfmt("%s-%d", base, n) : xstrdup(base);
-		path = instdir(id);
-		if (lstat(path, &st) < 0) {
-			if (errno == ENOENT || errno == ENOTDIR) {
-				free(path);
-				free(base);
-				return id;
-			}
-			seterr("%s: %s", path, strerror(errno));
-			free(path);
-			free(id);
-			break;
-		}
-		free(path);
-		free(id);
+	if (!*name)
+		err("it needs a name");
+	for (p = base; *p; p++)
+		if (!safepath((char[]){ *p, 0 }) || (p == base && *p == '.'))
+			*p = '-';
+	for (id = base, i = 1; lstat(datapath("instances/%s", id), &st) == 0; i++)
+		id = strfmt("%s-%d", base, i);
+	return id;
+}
+
+/* the line in [General] that sets key, *end is the start of the next one */
+static char *
+cfgfind(char *l, const char *key, char **end)
+{
+	size_t n = strlen(key);
+	int general = 1;
+
+	for (; *l; l = *end) {
+		l += strspn(l, " \t");
+		*end = l + strcspn(l, "\n");
+		*end += **end == '\n';
+		if (*l == '[')
+			general = !strncmp(l, "[General]", 9);
+		if (general && !strncmp(l, key, n) && l[n + strspn(l + n, " \t")] == '=')
+			return l;
 	}
-	if (n > 100000)
-		seterr("too many instances named %s", name);
-	free(base);
 	return NULL;
 }
 
-/* --- instance.cfg --- */
-
-static char *
-cfgescape(const char *s)
-{
-	size_t n = strlen(s), i, k, adv;
-	char *out = xcalloc(n * 6 + 3, 1), *p = out;
-	const unsigned char *u = (const unsigned char *)s;
-	unsigned cp;
-	int q = 0;
-
-	for (i = 0; i < n; i++)
-		if (s[i] == ';' || s[i] == ',' || s[i] == '=' || s[i] == '"')
-			q = 1;
-	if (n && (*s == ' ' || s[n - 1] == ' '))
-		q = 1;
-	if (q)
-		*p++ = '"';
-	for (i = 0; i < n; i += adv) {
-		if (u[i] < 0x80) {
-			adv = 1;
-			if (u[i] == '\\' || u[i] == '"') {
-				*p++ = '\\';
-				*p++ = (char)u[i];
-			} else if (u[i] < 0x20 || u[i] == 0x7f)
-				p += sprintf(p, "\\x%04x", u[i]);
-			else
-				*p++ = (char)u[i];
-			continue;
-		}
-		adv = (u[i] & 0xE0) == 0xC0 ? 2 : (u[i] & 0xF0) == 0xE0 ? 3 :
-		      (u[i] & 0xF8) == 0xF0 ? 4 : 1;
-		cp = adv == 2 ? (u[i] & 0x1F) : adv == 3 ? (u[i] & 0x0F) :
-		     adv == 4 ? (u[i] & 0x07) : u[i];
-		if (adv == 1 || i + adv > n) {
-			adv = 1;
-			cp = u[i];
-		} else {
-			for (k = 1; k < adv; k++)
-				cp = (cp << 6) | (u[i + k] & 0x3F);
-		}
-		if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
-			cp = 0xFFFD;
-		if (cp < 0x10000)
-			p += sprintf(p, "\\x%04x", cp);
-		else {
-			cp -= 0x10000;
-			p += sprintf(p, "\\x%04x\\x%04x", 0xD800 + (cp >> 10),
-			             0xDC00 + (cp & 0x3FF));
-		}
-	}
-	if (q)
-		*p++ = '"';
-	*p = '\0';
-	return out;
-}
-
-static int
-hexread(const char *s, size_t n, unsigned *out)
-{
-	int i, h;
-	unsigned v = 0;
-
-	for (i = 0; i < 4 && (size_t)i < n && (h = hexval(s[i])) >= 0; i++)
-		v = (v << 4) | (unsigned)h;
-	if (!i)
-		return 0;
-	*out = v;
-	return i;
-}
-
-static char *
-cfgvalparse(const char *s, size_t n)
-{
-	static const char from[] = "\\\"nrt";
-	static const char to[] = "\\\"\n\r\t";
-	char *out = xcalloc(n + 1, 1), *o = out;
-	const char *e = s + n, *q;
-	unsigned cp, lo;
-	int quoted = 0, cnt, lc;
-
-	while (s < e && (*s == ' ' || *s == '\t'))
-		s++;
-	quoted = s < e && *s == '"';
-	if (quoted)
-		s++;
-	else
-		while (e > s && (e[-1] == ' ' || e[-1] == '\t'))
-			e--;
-	while (s < e) {
-		if (quoted && *s == '"')
-			break;
-		if (*s != '\\' || s + 1 >= e) {
-			*o++ = *s++;
-			continue;
-		}
-		s++;
-		if (*s != 'x') {
-			q = *s ? strchr(from, *s) : NULL;
-			if (q) {
-				*o++ = to[q - from];
-				s++;
-			} else {
-				*o++ = '\\';
-				*o++ = *s++;
-			}
-			continue;
-		}
-		cnt = hexread(s + 1, (size_t)(e - s - 1), &cp);
-		if (!cnt) {
-			*o++ = '\\';
-			*o++ = 'x';
-			s++;
-			continue;
-		}
-		s += 1 + cnt;
-		if (cp >= 0xD800 && cp <= 0xDBFF && s + 2 < e &&
-		    s[0] == '\\' && s[1] == 'x') {
-			lc = hexread(s + 2, (size_t)(e - s - 2), &lo);
-			if (lc && lo >= 0xDC00 && lo <= 0xDFFF) {
-				cp = 0x10000 + ((cp - 0xD800) << 10) +
-				     (lo - 0xDC00);
-				s += 2 + lc;
-			} else
-				cp = 0xFFFD;
-		} else if (cp >= 0xD800 && cp <= 0xDFFF)
-			cp = 0xFFFD;
-		if (cp)
-			o = pututf8(o, cp);
-	}
-	*o = '\0';
-	return out;
-}
-
-static int
-cfgparse(const char *line, size_t len, const char *key, size_t klen,
-         int *isgen, const char **val, size_t *vlen)
-{
-	const char *ts, *te, *eq, *ke;
-
-	ts = line;
-	te = line + len;
-	while (ts < te && (*ts == ' ' || *ts == '\t'))
-		ts++;
-	while (te > ts && (te[-1] == ' ' || te[-1] == '\t'))
-		te--;
-	if (ts == te || *ts == ';' || *ts == '#')
-		return 0;
-	if (*ts == '[' && te[-1] == ']') {
-		*isgen = ((size_t)(te - ts) == 9 &&
-		          !memcmp(ts, "[General]", 9));
-		return 1;
-	}
-	eq = memchr(ts, '=', (size_t)(te - ts));
-	if (!eq)
-		return 0;
-	ke = eq;
-	while (ke > ts && (ke[-1] == ' ' || ke[-1] == '\t'))
-		ke--;
-	if ((size_t)(ke - ts) != klen || memcmp(ts, key, klen))
-		return 0;
-	*val = eq + 1;
-	*vlen = (size_t)((line + len) - (eq + 1));
-	return 2;
-}
-
-static char *
-cfgget(const char *dir, const char *key)
-{
-	char *path, *buf, *res = NULL, *nl, *p;
-	const char *val;
-	size_t len, llen, vlen, klen;
-	int gen = 1, isgen = 0, t;
-
-	path = strfmt("%s/instance.cfg", dir);
-	buf = readfile(path, &len);
-	free(path);
-	if (!buf)
-		return NULL;
-	klen = strlen(key);
-	for (p = buf; p < buf + len; p = nl ? nl + 1 : buf + len) {
-		nl = memchr(p, '\n', (size_t)(buf + len - p));
-		llen = nl ? (size_t)(nl - p) : (size_t)(buf + len - p);
-		if (llen && p[llen - 1] == '\r')
-			llen--;
-		t = cfgparse(p, llen, key, klen, &isgen, &val, &vlen);
-		if (t == 1)
-			gen = isgen;
-		else if (t == 2 && gen) {
-			free(res);
-			res = cfgvalparse(val, vlen);
-		}
-	}
-	free(buf);
-	return res;
-}
-
-static int
-cfgset(const char *dir, const char *key, const char *val)
-{
-	char *path, *buf, *out = NULL, *esc, *newval = NULL;
-	const char *p, *nl, *valp, *eol = "\n";
-	FILE *w = NULL;
-	size_t len, llen, rawlen, vlen, klen, olen = 0;
-	int gen = 1, isgen = 0, t, found = 0, any = 0, first = 1, atend = 1;
-	int r = -1;
-
-	path = strfmt("%s/instance.cfg", dir);
-	buf = readfile(path, &len);
-	if (!buf) {
-		if (exists(path)) {
-			free(path);
-			return -1;
-		}
-		if (!val) {
-			free(path);
-			return 0;
-		}
-		buf = xstrdup("");
-		len = 0;
-	}
-	klen = strlen(key);
-	if (val) {
-		esc = cfgescape(val);
-		newval = strfmt("%s=%s", key, esc);
-		free(esc);
-	}
-	w = open_memstream(&out, &olen);
-	if (!w) {
-		seterr("open_memstream: %s", strerror(errno));
-		goto done;
-	}
-	for (p = buf; p < buf + len; p = nl ? nl + 1 : buf + len) {
-		nl = memchr(p, '\n', (size_t)(buf + len - p));
-		rawlen = nl ? (size_t)(nl - p) + 1 : (size_t)(buf + len - p);
-		llen = nl ? rawlen - 1 : rawlen;
-		if (first && nl && llen && p[llen - 1] == '\r')
-			eol = "\r\n";
-		if (llen && p[llen - 1] == '\r')
-			llen--;
-		if (llen)
-			any = 1;
-		t = cfgparse(p, llen, key, klen, &isgen, &valp, &vlen);
-		if (t == 1) {
-			if (gen && !isgen && val && !found) {
-				if (first) {
-					fputs("[General]", w);
-					fputs(eol, w);
-				} else if (!atend)
-					fputs(eol, w);
-				fputs(newval, w);
-				fputs(eol, w);
-				atend = 1;
-				found = 1;
-			}
-			gen = isgen;
-		}
-		if (t == 2 && gen) {
-			if (!found && val) {
-				fputs(newval, w);
-				fputs(eol, w);
-			}
-			found = 1;
-			atend = 1;
-		} else {
-			fwrite(p, 1, rawlen, w);
-			atend = rawlen && p[rawlen - 1] == '\n';
-		}
-		first = 0;
-	}
-	if (!found && val) {
-		if (!any) {
-			fputs("[General]", w);
-			fputs(eol, w);
-		} else if (!atend)
-			fputs(eol, w);
-		fputs(newval, w);
-		fputs(eol, w);
-	}
-	fclose(w);
-	w = NULL;
-	r = writefile(path, out ? out : "", olen, 0644);
-done:
-	if (w)
-		fclose(w);
-	free(out);
-	free(buf);
-	free(newval);
-	free(path);
-	return r;
-}
-
+/* files are written by QSettings: "..." around values with special characters, \x41 escapes */
 char *
 instget(const Inst *in, const char *key)
 {
-	return cfgget(in->dir, key);
+	static const char esc[] = "nrtabfv", chr[] = "\n\r\t\a\b\f\v";
+	char *s = readfile(strfmt("%s/instance.cfg", in->dir), NULL), *end, *out, *o;
+	const char *p;
+	unsigned cp, hi = 0;
+	int n;
+
+	if (!s || !(s = cfgfind(s, key, &end)))
+		return NULL;
+	while (strchr(" \t\r\n", end[-1]))
+		end--;
+	*end = '\0';
+	s = strchr(s, '=') + 1;
+	for (out = o = xstrdup(s += strspn(s, " \t")); *s; s++) {
+		if (*s == '"')
+			continue;
+		if (*s != '\\' || !s[1]) {
+			*o++ = *s;
+		} else if (*++s == 'x' && sscanf(s + 1, "%4x%n", &cp, &n) == 1) {
+			s += n;
+			if (hi && cp >= 0xdc00 && cp < 0xe000)
+				cp += 0x10000 + ((hi - 0xd800) << 10) - 0xdc00;
+			hi = cp >= 0xd800 && cp < 0xdc00 ? cp : 0;
+			if (cp && (cp < 0xd800 || cp >= 0xe000))
+				o = pututf8(o, cp);
+		} else {
+			*o++ = (p = strchr(esc, *s)) ? chr[p - esc] : *s;
+		}
+	}
+	*o = '\0';
+	return *out ? out : NULL;
 }
 
 int
+insttrue(const Inst *in, const char *key)
+{
+	return streq(instget(in, key), "true");
+}
+
+void
 instset(const Inst *in, const char *key, const char *val)
 {
-	return cfgset(in->dir, key, val);
+	char *path = strfmt("%s/instance.cfg", in->dir), *buf = readfile(path, NULL), *l, *end, *esc, *o;
+
+	buf = buf ? buf : xstrdup("");
+	while ((l = cfgfind(buf, key, &end)))
+		memmove(l, end, strlen(end) + 1);
+	if (val && *val) {
+		for (esc = o = xcalloc(strlen(val) + 1, 6); *val; val++)
+			if ((unsigned char)*val < 0x20)
+				o += sprintf(o, *val == '\n' ? "\\n" : "\\x%x\"\"", *val);
+			else
+				o += sprintf(o, strchr("\\\"", *val) ? "\\%c" : "%c", *val);
+		l = strncmp(buf, "[General]", 9) ? buf : buf + strcspn(buf, "\n");
+		buf = strfmt("[General]\n%s=\"%s\"\n%s", key, esc, l + (*l == '\n'));
+	}
+	writefile(path, buf, strlen(buf), 0644);
 }
 
-/* --- instgroups.json --- */
-
-static Json *
-groupsload(void)
+/* the group of an instance, which is also moved to the group *set if set is not NULL */
+static const char *
+groupof(const char *id, const char **set)
 {
-	char *path;
-	Json *root, *groups;
+	char *path = datapath("instgroups.json");
+	Json *root = jloadobj(path), *gs, *g, *list, **p;
+	const char *group = NULL;
 
-	path = datapath("instgroups.json");
-	root = exists(path) ? jparsefile(path) : jnew(JOBJ);
-	if (root && root->type != JOBJ) {
-		seterr("%s: not an object", path);
-		jfree(root);
-		root = NULL;
-	}
-	free(path);
-	if (!root)
-		return NULL;
-	if (!jget(root, "formatVersion"))
-		jset(root, "formatVersion", jnewstr("1"));
-	groups = jget(root, "groups");
-	if (!groups || groups->type != JOBJ)
-		jset(root, "groups", jnew(JOBJ));
-	return root;
-}
-
-static char *
-groupof(const char *id)
-{
-	char *res = NULL;
-	Json *root, *g, *e;
-
-	root = groupsload();
-	jforeach(g, jget(root, "groups"))
-		jforeach(e, jget(g, "instances"))
-			if (!res && e->type == JSTR && e->str &&
-			    !strcmp(e->str, id))
-				res = xstrdup(g->key);
-	jfree(root);
-	return res;
-}
-
-static int
-groups_modify(const char *id, const char *group)
-{
-	char *path;
-	Json *root, *groups, *g, *next, *arr, *e, *ne;
-	int r;
-
-	if (!id || !*id)
-		return seterr("invalid instance id");
-	path = datapath("instgroups.json");
-	if (!exists(path) && (!group || !*group)) {
-		free(path);
-		return 0;
-	}
-	root = groupsload();
-	if (!root) {
-		free(path);
-		return -1;
-	}
-	groups = jget(root, "groups");
-	for (g = groups->child; g; g = next) {
-		next = g->next;
-		arr = jget(g, "instances");
-		if (!arr)
+	jsets(root, "formatVersion", "1");
+	if (!(gs = jget(root, "groups")))
+		gs = jset(root, "groups", jnew(JOBJ, NULL));
+	jforeach(g, gs) {
+		if (!(list = jget(g, "instances")))
 			continue;
-		for (e = arr->child; e; e = ne) {
-			ne = e->next;
-			if (e->type == JSTR && e->str && !strcmp(e->str, id))
-				jremove(arr, e);
-		}
-		if (!jlen(arr))
-			jremove(groups, g);
-	}
-	if (group && *group) {
-		arr = jget(groups, group);
-		if (!arr || arr->type != JOBJ) {
-			arr = jnew(JOBJ);
-			jset(arr, "hidden", jnewbool(0));
-			jset(arr, "instances", jnew(JARR));
-			jset(groups, group, arr);
-		}
-		g = jget(arr, "instances");
-		if (!g || g->type != JARR) {
-			g = jnew(JARR);
-			jset(arr, "instances", g);
-		}
-		for (e = g->child; e; e = e->next)
-			if (e->type == JSTR && e->str && !strcmp(e->str, id))
-				break;
-		if (!e)
-			jadd(g, jnewstr(id));
-	}
-	r = jwritefile(path, root, 0644);
-	free(path);
-	jfree(root);
-	return r;
-}
-
-/* --- mmc-pack.json --- */
-
-static void
-readpack(Inst *in)
-{
-	char *path;
-	const char *uid, *ver;
-	Json *root, *c;
-
-	free(in->mcver);
-	free(in->loader);
-	free(in->loaderver);
-	in->mcver = in->loader = in->loaderver = NULL;
-	path = strfmt("%s/mmc-pack.json", in->dir);
-	root = exists(path) ? jparsefile(path) : NULL;
-	free(path);
-	jforeach(c, jget(root, "components")) {
-		uid = jstr(c, "uid");
-		ver = jstr(c, "version");
-		if (!uid || !ver)
+		for (p = &list->child; *p && !streq((*p)->str, id);)
+			p = &(*p)->next;
+		if (!*p)
 			continue;
-		if (!strcmp(uid, "net.minecraft")) {
-			if (!in->mcver)
-				in->mcver = xstrdup(ver);
-		} else if (!in->loader && loaderbyuid(uid)) {
-			in->loader = xstrdup(uid);
-			in->loaderver = xstrdup(ver);
-		}
+		group = g->key;
+		*p = (*p)->next;
+		if (!list->child)
+			jset(gs, group, NULL);
 	}
-	jfree(root);
+	if (!set)
+		return group;
+	if (*set && **set) {
+		if (!(list = jget(jget(gs, *set), "instances")))
+			list = jset(jset(gs, *set, jparse("{\"hidden\": false}")), "instances", jnew(JARR, NULL));
+		jadd(list, jnew(JSTR, id));
+	}
+	jsave(path, root, 0644);
+	return *set;
 }
 
-static int
-packwrite(const char *dir, const char *mcver, const char *loader,
-          const char *loaderver)
-{
-	char *path;
-	Json *old, *root, *comps, *c, *e;
-	const char *uid;
-	int r;
-
-	path = strfmt("%s/mmc-pack.json", dir);
-	old = exists(path) ? jparsefile(path) : NULL;
-	root = jnew(JOBJ);
-	comps = jnew(JARR);
-	jset(root, "components", comps);
-	c = jnew(JOBJ);
-	jset(c, "uid", jnewstr("net.minecraft"));
-	jset(c, "version", jnewstr(mcver));
-	jset(c, "important", jnewbool(1));
-	jadd(comps, c);
-	if (loader) {
-		c = jnew(JOBJ);
-		jset(c, "uid", jnewstr(loader));
-		jset(c, "version", jnewstr(loaderver));
-		jadd(comps, c);
-	}
-	jforeach(e, jget(old, "components")) {
-		uid = jstr(e, "uid");
-		if (!uid || !*uid || !strcmp(uid, "net.minecraft") ||
-		    loaderbyuid(uid) || jbool(e, "dependencyOnly", 0) ||
-		    !strcmp(uid, "org.lwjgl3") || !strcmp(uid, "org.lwjgl") ||
-		    !strcmp(uid, "net.fabricmc.intermediary"))
-			continue;
-		jadd(comps, jcopy(e));
-	}
-	jset(root, "formatVersion", jnewnum(1));
-	r = jwritefile(path, root, 0644);
-	free(path);
-	jfree(root);
-	jfree(old);
-	return r;
-}
-
-/* --- instances --- */
-
-static long
-cfggetlong(const char *dir, const char *key)
-{
-	char *s, *end;
-	long v;
-
-	s = cfgget(dir, key);
-	if (!s)
-		return 0;
-	v = strtol(s, &end, 10);
-	free(s);
-	if (end == s || v < 0)
-		return 0;
-	return v;
-}
-
-int
+void
 instload(Inst *in, const char *id)
 {
-	char *path, *val;
+	const char *uid, *ver;
+	char *s;
+	Json *c;
 
-	memset(in, 0, sizeof *in);
-	if (!validid(id))
-		return seterr("invalid instance id");
-	in->id = xstrdup(id);
-	in->dir = instdir(id);
-	path = strfmt("%s/.minecraft", in->dir);
-	in->gamedir = path;
-	if (!exists(path)) {
-		free(path);
+	*in = (Inst){ .id = xstrdup(id), .name = xstrdup(id), .dir = datapath("instances/%s", id) };
+	if (!safename(id) || !exists(strfmt("%s/instance.cfg", in->dir)))
+		err("%s: not an instance", id);
+	in->gamedir = strfmt("%s/.minecraft", in->dir);
+	if (!exists(in->gamedir))
 		in->gamedir = strfmt("%s/minecraft", in->dir);
+	if ((s = instget(in, "name")))
+		in->name = s;
+	in->played = (s = instget(in, "totalTimePlayed")) ? MAX(atol(s), 0) : 0;
+	in->group = groupof(id, NULL);
+	jforeach(c, jget(jload(strfmt("%s/mmc-pack.json", in->dir)), "components")) {
+		if (!(uid = jstr(c, "uid")) || !(ver = jstr(c, "version")))
+			continue;
+		if (!strcmp(uid, "net.minecraft")) {
+			in->mcver = ver;
+		} else if (loaderby(uid)) {
+			in->loader = loaderby(uid);
+			in->loaderver = ver;
+		}
 	}
-	path = strfmt("%s/instance.cfg", in->dir);
-	if (!exists(path)) {
-		seterr("%s: no instance.cfg", in->dir);
-		free(path);
-		instfree(in);
-		return -1;
-	}
-	free(path);
-	val = cfgget(in->dir, "name");
-	if (!val || !*val) {
-		free(val);
-		val = xstrdup(id);
-	}
-	in->name = val;
-	in->played = cfggetlong(in->dir, "totalTimePlayed");
-	in->lastplayed = cfggetlong(in->dir, "lastTimePlayed");
-	in->group = groupof(id);
-	readpack(in);
-	return 0;
 }
 
-void
-instfree(Inst *in)
+static void
+tryload(void *in)
 {
-	free(in->id);
-	free(in->dir);
-	free(in->gamedir);
-	free(in->name);
-	free(in->group);
-	free(in->mcver);
-	free(in->loader);
-	free(in->loaderver);
-	memset(in, 0, sizeof *in);
-}
-
-void
-instsfree(Insts *is)
-{
-	size_t i;
-
-	for (i = 0; i < is->n; i++)
-		instfree(&is->v[i]);
-	free(is->v);
-	is->v = NULL;
-	is->n = 0;
+	instload(in, ((Inst *)in)->id);
 }
 
 static int
 instcmp(const void *a, const void *b)
 {
 	const Inst *x = a, *y = b;
-	int r;
+	int r = !x->group - !y->group;
 
-	if (x->group && y->group) {
+	if (!r && x->group)
 		r = strcasecmp(x->group, y->group);
-		if (!r)
-			r = strcmp(x->group, y->group);
-		if (r)
-			return r;
-	} else if (x->group) {
-		return -1;
-	} else if (y->group) {
-		return 1;
-	}
-	r = strcasecmp(x->name, y->name);
 	if (!r)
-		r = strcmp(x->name, y->name);
-	if (!r)
-		r = strcmp(x->id, y->id);
-	return r;
+		r = strcasecmp(x->name, y->name);
+	return r ? r : strcmp(x->id, y->id);
 }
 
-int
+void
 instlist(Insts *is)
 {
-	char *base;
-	Strv names = { NULL, 0 };
-	Inst *v = NULL, in;
-	size_t i, n = 0, cap = 0;
+	Strv names = { 0 };
+	Inst in;
+	size_t i;
 
-	is->v = NULL;
-	is->n = 0;
-	base = datapath("instances");
-	if (!isdir(base)) {
-		free(base);
-		return 0;
-	}
-	if (listdir(&names, base) < 0) {
-		free(base);
-		return -1;
-	}
-	free(base);
+	listdir(&names, datapath("instances"));
 	for (i = 0; i < names.n; i++) {
-		if (names.v[i][0] == '.')
+		in.id = names.v[i];
+		if (!safename(in.id) || !exists(datapath("instances/%s/instance.cfg", in.id)))
 			continue;
-		if (instload(&in, names.v[i]) < 0)
-			continue;
-		if (n == cap) {
-			cap = cap ? cap * 2 : 8;
-			v = xrealloc(v, cap * sizeof *v);
-		}
-		v[n++] = in;
+		/* one with a broken file is listed with what could be read */
+		try(tryload, &in);
+		PUSH(is, in);
 	}
-	strvfree(&names);
-	if (n > 1)
-		qsort(v, n, sizeof *v, instcmp);
-	is->v = v;
-	is->n = n;
-	return 0;
+	if (is->n)
+		qsort(is->v, is->n, sizeof *is->v, instcmp);
 }
 
+/* the components named here are the ones we replace or resolve again */
 static int
-vercheck(const char *mcver, const char *loader, const char *loaderver,
-         const Loader **lp)
+ours(const Json *c)
 {
-	*lp = NULL;
-	if (!mcver || !*mcver)
-		return seterr("missing minecraft version");
-	if (!loader)
-		return 0;
-	*lp = loaderbyuid(loader);
-	if (!*lp)
-		*lp = loaderbyslug(loader);
-	if (!*lp)
-		return seterr("unknown loader: %s", loader);
-	if (!loaderver || !*loaderver)
-		return seterr("missing loader version");
-	return 0;
+	const char *uid = jstr(c, "uid");
+
+	return !uid || !strcmp(uid, "net.minecraft") || loaderby(uid) || jbool(c, "dependencyOnly") ||
+	       !strncmp(uid, "org.lwjgl", 9) || !strcmp(uid, "net.fabricmc.intermediary");
 }
 
-int
-instcreate(Inst *out, const char *name, const char *group, const char *mcver,
-           const char *loader, const char *loaderver)
+void
+instsetversion(const Inst *in, const char *mcver, const Loader *loader, const char *loaderver)
 {
-	const Loader *l;
-	char *id, *dir, *gd, *cfgpath, *esc, *text;
-	int r = -1, added = 0;
+	char *path = strfmt("%s/mmc-pack.json", in->dir);
+	Json *old = jget(jload(path), "components"), *root, *list, *c, *next;
 
-	if (!name || !*name)
-		return seterr("invalid instance name");
-	memset(out, 0, sizeof *out);
-	if (vercheck(mcver, loader, loaderver, &l) < 0)
-		return -1;
-	id = newid(name);
-	if (!id)
-		return -1;
-	dir = instdir(id);
-	gd = strfmt("%s/minecraft", dir);
-	cfgpath = strfmt("%s/instance.cfg", dir);
-	esc = cfgescape(name);
-	text = strfmt("[General]\nConfigVersion=1.3\nInstanceType=OneSix\n"
-	              "name=%s\niconKey=default\n", esc);
-	free(esc);
-	r = mkdirp(gd);
-	if (r == 0)
-		r = writefile(cfgpath, text, strlen(text), 0644);
-	if (r == 0)
-		r = packwrite(dir, mcver, l ? l->uid : NULL,
-		              l ? loaderver : NULL);
-	if (r == 0 && group && *group) {
-		r = groups_modify(id, group);
-		if (r == 0)
-			added = 1;
+	root = jparse("{\"components\": [{\"uid\": \"net.minecraft\", \"important\": true}], \"formatVersion\": 1}");
+	list = jget(root, "components");
+	jsets(list->child, "version", mcver);
+	if (loader) {
+		c = jadd(list, jnew(JOBJ, NULL));
+		jsets(c, "uid", loader->uid);
+		jsets(c, "version", loaderver);
 	}
-	if (r == 0 && instload(out, id) < 0)
-		r = -1;
-	if (r < 0) {
-		instfree(out);
-		rmrf(dir);
-		if (added)
-			groups_modify(id, NULL);
+	for (c = old ? old->child : NULL; c; c = next) {
+		next = c->next;
+		c->next = NULL;
+		if (!ours(c))
+			jadd(list, c);
 	}
-	free(text);
-	free(cfgpath);
-	free(gd);
-	free(dir);
-	free(id);
-	return r;
+	jsave(path, root, 0644);
 }
 
-int
-instrename(Inst *in, const char *name)
+void
+instcreate(Inst *in, const char *name, const char *mcver, const Loader *loader, const char *loaderver)
 {
-	if (!name || !*name)
-		return seterr("invalid instance name");
-	if (cfgset(in->dir, "name", name) < 0)
-		return -1;
-	free(in->name);
-	in->name = xstrdup(name);
-	return 0;
+	char *id = newid(name);
+
+	groupof(id, NULL); /* an error in that file should not come halfway */
+	*in = (Inst){ .dir = datapath("instances/%s", id) };
+	mkdirp(strfmt("%s/minecraft", in->dir));
+	instsetversion(in, mcver, loader, loaderver);
+	instset(in, "ConfigVersion", "1.3");
+	instset(in, "InstanceType", "OneSix");
+	instset(in, "iconKey", "default");
+	instset(in, "name", name);
+	instload(in, id);
 }
 
-int
-instsetgroup(Inst *in, const char *group)
+void
+instsetgroup(const Inst *in, const char *group)
 {
-	if (group && !*group)
-		group = NULL;
-	if (groups_modify(in->id, group) < 0)
-		return -1;
-	free(in->group);
-	in->group = group ? xstrdup(group) : NULL;
-	return 0;
+	groupof(in->id, &group);
 }
 
-int
-instsetversion(Inst *in, const char *mcver, const char *loader,
-               const char *loaderver)
-{
-	const Loader *l;
-
-	if (vercheck(mcver, loader, loaderver, &l) < 0)
-		return -1;
-	if (packwrite(in->dir, mcver, l ? l->uid : NULL,
-	              l ? loaderver : NULL) < 0)
-		return -1;
-	readpack(in);
-	return 0;
-}
-
-int
+void
 instcopy(const Inst *in, const char *newname)
 {
-	char *id, *dir, *path;
-	int r = -1;
+	static const char *const keys[] = { "totalTimePlayed", "lastTimePlayed", "lastLaunchTime" };
+	Inst new = { 0 };
+	size_t i;
 
-	if (!newname || !*newname)
-		return seterr("invalid instance name");
-	id = newid(newname);
-	if (!id)
-		return -1;
-	dir = instdir(id);
-	if (cprf(in->dir, dir) < 0)
-		goto out;
-	path = strfmt("%s/mctui.pid", dir);
-	rmrf(path);
-	free(path);
-	path = strfmt("%s/mctui.log", dir);
-	rmrf(path);
-	free(path);
-	if (cfgset(dir, "name", newname) < 0 ||
-	    cfgset(dir, "totalTimePlayed", NULL) < 0 ||
-	    cfgset(dir, "lastTimePlayed", NULL) < 0 ||
-	    cfgset(dir, "lastLaunchTime", NULL) < 0)
-		goto out;
-	if (in->group && *in->group && groups_modify(id, in->group) < 0)
-		goto out;
-	r = 0;
-out:
-	if (r < 0)
-		rmrf(dir);
-	free(dir);
-	free(id);
-	return r;
+	new.id = newid(newname);
+	new.dir = datapath("instances/%s", new.id);
+	cprf(in->dir, new.dir);
+	unlink(strfmt("%s/mctui.pid", new.dir));
+	unlink(strfmt("%s/mctui.log", new.dir));
+	for (i = 0; i < LEN(keys); i++)
+		instset(&new, keys[i], NULL);
+	instset(&new, "name", newname);
+	instsetgroup(&new, in->group);
 }
 
-int
+void
 instdelete(const Inst *in)
 {
-	char *expected;
-	int r;
-
-	if (!validid(in->id))
-		return seterr("unsafe instance path");
-	expected = instdir(in->id);
-	if (strcmp(expected, in->dir) != 0) {
-		seterr("%s: not below instances", in->dir);
-		free(expected);
-		return -1;
-	}
-	r = rmrf(expected);
-	free(expected);
-	if (r < 0)
-		return -1;
-	return groups_modify(in->id, NULL);
+	if (launchpid(in))
+		err("%s is running", in->name);
+	rmrf(in->dir);
+	instsetgroup(in, NULL);
 }
 
-int
+void
 instexport(const Inst *in, const char *zippath)
 {
-	char *excl[] = {
-		"mctui.pid", "mctui.log", "logs", "minecraft/logs",
-		".minecraft/logs", NULL
+	static const char *const excl[] = {
+		"mctui.", "natives", "logs", "minecraft/logs", ".minecraft/logs", NULL
 	};
 
-	return zipdir(zippath, in->dir, "", excl);
+	zipdir(zippath, in->dir, excl);
 }
 
-int
-instimport(const char *zippath, const char *name)
+void
+instimport(const char *zippath)
 {
-	static const char *const badkeys[] = {
-		"PreLaunchCommand", "WrapperCommand", "PostExitCommand",
-		"JavaPath", "OverrideCommands", "OverrideJavaLocation"
+	/* these would run whatever the archive's author likes */
+	static const char *const bad[] = {
+		"PreLaunchCommand", "WrapperCommand", "PostExitCommand", "JavaPath", "OverrideCommands",
+		"OverrideJavaLocation"
 	};
-	char *tmp, *cfg, *sub, *root = NULL, *cfgname, *finalname = NULL;
-	char *id = NULL;
-	Strv names = { NULL, 0 };
+	char *tmp = datapath("instances/.import"), *name;
+	Inst in = { .dir = tmp };
+	Strv names = { 0 };
 	size_t i;
-	int setname, r = -1;
 
-	if (!zippath || !*zippath)
-		return seterr("no archive");
-	if (name && !*name)
-		return seterr("invalid instance name");
-	tmp = datapath("instances/.import-%ld", (long)getpid());
 	rmrf(tmp);
-	if (unzip(zippath, tmp, "", NULL, 0) < 0)
-		goto out;
-	cfg = strfmt("%s/instance.cfg", tmp);
-	if (exists(cfg))
-		root = xstrdup(tmp);
-	free(cfg);
-	if (!root && listdir(&names, tmp) == 0) {
-		for (i = 0; i < names.n && !root; i++) {
-			if (names.v[i][0] == '.')
-				continue;
-			sub = strfmt("%s/%s", tmp, names.v[i]);
-			cfg = strfmt("%s/instance.cfg", sub);
-			if (isdir(sub) && exists(cfg))
-				root = sub;
-			else
-				free(sub);
-			free(cfg);
-		}
-	}
-	if (!root) {
-		seterr("%s: no instance.cfg in archive", zippath);
-		goto out;
-	}
-	for (i = 0; i < LEN(badkeys); i++)
-		if (cfgset(root, badkeys[i], NULL) < 0)
-			goto out;
-	cfgname = cfgget(root, "name");
-	if (name)
-		finalname = xstrdup(name);
-	else if (cfgname && *cfgname)
-		finalname = xstrdup(cfgname);
-	else if (strcmp(root, tmp) != 0) {
-		sub = strrchr(root, '/');
-		finalname = xstrdup(sub + 1);
-	} else
-		finalname = xstrdup("instance");
-	setname = name || !cfgname || !*cfgname;
-	free(cfgname);
-	if (setname && cfgset(root, "name", finalname) < 0)
-		goto out;
-	id = newid(finalname);
-	if (!id)
-		goto out;
-	sub = instdir(id);
-	if (rename(root, sub) < 0)
-		seterr("%s: %s", sub, strerror(errno));
-	else {
-		r = 0;
+	unzip(zippath, tmp, "", NULL, 0);
+	listdir(&names, tmp);
+	for (i = 0; i < names.n && !exists(strfmt("%s/instance.cfg", in.dir)); i++)
+		in.dir = strfmt("%s/%s", tmp, names.v[i]);
+	if (!exists(strfmt("%s/instance.cfg", in.dir))) {
 		rmrf(tmp);
+		err("%s: no instance.cfg in archive", zippath);
 	}
-	free(sub);
-out:
-	if (r < 0)
-		rmrf(tmp);
-	strvfree(&names);
-	free(id);
-	free(finalname);
-	free(root);
-	free(tmp);
-	return r;
+	for (i = 0; i < LEN(bad); i++)
+		instset(&in, bad[i], NULL);
+	if (!(name = instget(&in, "name")))
+		instset(&in, "name", name = in.dir == tmp ? "instance" : strrchr(in.dir, '/') + 1);
+	if (rename(in.dir, datapath("instances/%s", newid(name))) < 0)
+		syserr(in.dir);
+	rmrf(tmp);
 }

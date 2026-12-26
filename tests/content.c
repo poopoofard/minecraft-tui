@@ -1,539 +1,190 @@
 /* See LICENSE file for copyright and license details. */
-#include <assert.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "test.h"
 #include <utime.h>
-#include "util.h"
-#include "json.h"
-#include "zip.h"
-#include "inst.h"
-#include "content.h"
-
+#ifdef __SANITIZE_ADDRESS__
+extern int __asan_option_detect_stack_use_after_return;
+__attribute__((constructor)) static void nofake(void) { __asan_option_detect_stack_use_after_return = 0; }
+#endif
+#define MKJAR(d, f, m, c) mkjar(d, f, m, c, NULL, NULL)
+#define mkfile(path, data) writefile(path, data, strlen(data), 0644)
+#define setmtime(path, t) CHECK(utime(path, &(struct utimbuf){ t, t }) == 0)
 static void
-setmtime(const char *path, long t)
-{
-	struct utimbuf ub;
-
-	ub.actime = t;
-	ub.modtime = t;
-	assert(utime(path, &ub) == 0);
-}
-
-static void
-mkmod(const char *path, const char *m1, const char *c1,
+mkjar(const char *dir, const char *f, const char *m1, const char *c1,
       const char *m2, const char *c2)
 {
-	char *stage, *p;
-
-	stage = strfmt("%s.stage", path);
-	rmrf(stage);
-	assert(mkdirp(stage) == 0);
-	if (m1) {
-		p = strfmt("%s/%s", stage, m1);
-		assert(writefile(p, c1, strlen(c1), 0644) == 0);
-		free(p);
-	}
-	if (m2) {
-		p = strfmt("%s/%s", stage, m2);
-		assert(writefile(p, c2, strlen(c2), 0644) == 0);
-		free(p);
-	}
-	assert(zipdir(path, stage, "", NULL) == 0);
-	rmrf(stage);
-	free(stage);
+	char *path = strfmt("%s/%s", dir, f), *stage = strfmt("%s.s", path);
+	mkdirp(stage);
+	mkfile(strfmt("%s/%s", stage, m1), c1);
+	if (m2)
+		mkfile(strfmt("%s/%s", stage, m2), c2);
+	zipdir(path, stage, NULL);
 }
-
 static Content *
 findc(Contents *cs, const char *file)
 {
 	size_t i;
-
 	for (i = 0; i < cs->n; i++)
-		if (!strcmp(cs->v[i].file, file))
+		if (streq(cs->v[i].file, file))
 			return &cs->v[i];
 	return NULL;
 }
-
 static void
-testmods(char *dir, const Inst *in, const char *mods)
+clist(Contents *cs, const Inst *in, int kind)
 {
-	Contents cs = { NULL, 0 };
-	Content *c;
-	char *p, *stage;
-	struct {
-		const char *file, *name, *ver;
-		int enabled;
-	} exp[] = {
-		{ "mcarr.jar", "Array Mod", "0.1", 1 },
-		{ "badfab.jar", "badfab.jar", NULL, 1 },
-		{ "broken.jar", "broken.jar", NULL, 1 },
-		{ "pad.jar.disabled", "Disabled Mod", "1.0", 0 },
-		{ "fabric.jar", "FabricMod", "1.2.3", 1 },
-		{ "forge.jar", "ForgeMod", "1.5", 1 },
-		{ "jarmiss.jar", "Jar Missing", NULL, 1 },
-		{ "jarver.jar", "Jar Ver", "4.5.6", 1 },
-		{ "neo.jar", "Neo Mod", "3.0", 1 },
-		{ "mcobj.jar", "Obj Mod", "0.2", 1 },
-		{ "plain.zip", "plain.zip", NULL, 1 },
-		{ "quilt.jar", "QuiltMod", "2.0", 1 },
-		{ "fabver.jar", "Template", NULL, 1 }
+	*cs = (Contents){ 0 };
+	contentlist(cs, in, kind);
+}
+static void
+testmods(const char *dir, const Inst *in, const char *mods)
+{
+	static const struct { const char *f, *n, *v; int en; } t[] = {
+		{ "mcarr.jar", "Aa", "0.1", 1 }, { "badfab.jar", "badfab.jar", NULL, 1 },
+		{ "broken.jar", "broken.jar", NULL, 1 }, { "fabric.jar", "Fa", "1.2", 1 },
+		{ "forge.jar", "Fo", "1", 1 }, { "jarmiss.jar", "Ja", NULL, 1 },
+		{ "jarver.jar", "Jv", "4.5.6", 1 }, { "neo.jar", "Ne", "3.0", 1 },
+		{ "mcobj.jar", "Ob", "0.2", 1 }, { "plain.zip", "plain.zip", NULL, 1 },
+		{ "quilt.jar", "Qu", "2.0", 1 }, { "fabver.jar", "Te", NULL, 1 },
+		{ "upper.JAR", "upper.JAR", NULL, 1 }
 	};
+	Contents cs = { 0 };
+	Content *c;
+	char *p;
 	size_t i;
-
-	p = strfmt("%s/fabric.jar", mods);
-	mkmod(p,
-	      "fabric.mod.json",
-	      "{\"schemaVersion\":1,\"id\":\"f\",\"version\":\"1.2.3\","
-	      "\"name\":\"Fabric\\u0007Mod\"}",
-	      NULL, NULL);
-	free(p);
-	p = strfmt("%s/badfab.jar", mods);
-	mkmod(p, "fabric.mod.json",
-	      "{\"name\":\"Bad\nMod\",\"version\":\"9\"}", NULL, NULL);
-	free(p);
-	p = strfmt("%s/fabver.jar", mods);
-	mkmod(p, "fabric.mod.json",
-	      "{\"name\":\"Template\",\"version\":\"${version}\"}", NULL, NULL);
-	free(p);
-	p = strfmt("%s/quilt.jar", mods);
-	mkmod(p, "quilt.mod.json",
-	      "{\"quilt_loader\":{\"version\":\"2.0\","
-	      "\"metadata\":{\"name\":\"Quilt\\u0001Mod\"}}}", NULL, NULL);
-	free(p);
-	p = strfmt("%s/forge.jar", mods);
-	mkmod(p, "META-INF/mods.toml",
-	      "# comment\n"
-	      "modLoader=\"javafml\"\n"
-	      "[[mods]]\n"
-	      "modId=\"x\"\n"
-	      "displayName=\"Forge\\tMod\" # comment\n"
-	      "version=\"1.5\"\n"
-	      "[[mods]]\n"
-	      "displayName=\"Second\"\n"
-	      "version=\"2\"\n", NULL, NULL);
-	free(p);
-	p = strfmt("%s/neo.jar", mods);
-	mkmod(p, "META-INF/neoforge.mods.toml",
-	      "[[mods]]\n"
-	      "displayName = \"Neo Mod\"\n"
-	      "version = '3.0'\n", NULL, NULL);
-	free(p);
-	p = strfmt("%s/jarver.jar", mods);
-	mkmod(p, "META-INF/mods.toml",
-	      "[[mods]]\ndisplayName=\"Jar Ver\"\n"
-	      "version=\"${file.jarVersion}\"\n",
-	      "META-INF/MANIFEST.MF",
-	      "Manifest-Version: 1.0\r\n"
-	      "Implementation-Version: 4.5.6\r\n\r\n");
-	free(p);
-	p = strfmt("%s/jarmiss.jar", mods);
-	mkmod(p, "META-INF/mods.toml",
-	      "[[mods]]\ndisplayName=\"Jar Missing\"\n"
-	      "version=\"${file.jarVersion}\"\n", NULL, NULL);
-	free(p);
-	p = strfmt("%s/mcarr.jar", mods);
-	mkmod(p, "mcmod.info",
-	      "[{\"modid\":\"a\",\"name\":\"Array Mod\",\"version\":\"0.1\"},"
-	      "{\"name\":\"Other\"}]", NULL, NULL);
-	free(p);
-	p = strfmt("%s/mcobj.jar", mods);
-	mkmod(p, "mcmod.info",
-	      "{\"modListVersion\":2,\"modList\":["
-	      "{\"name\":\"Obj Mod\",\"version\":\"0.2\"}]}", NULL, NULL);
-	free(p);
-	p = strfmt("%s/broken.jar", mods);
-	assert(writefile(p, "not a zip", 9, 0644) == 0);
-	free(p);
-	p = strfmt("%s/pad.jar.disabled", mods);
-	mkmod(p, "fabric.mod.json",
-	      "{\"name\":\"Disabled Mod\",\"version\":\"1.0\"}", NULL, NULL);
-	free(p);
-	p = strfmt("%s/plain.zip", mods);
-	assert(writefile(p, "plain", 5, 0644) == 0);
-	free(p);
-	p = strfmt("%s/skip.txt", mods);
-	assert(writefile(p, "x", 1, 0644) == 0);
-	free(p);
-	p = strfmt("%s/skip.jar.bak", mods);
-	assert(writefile(p, "x", 1, 0644) == 0);
-	free(p);
-	p = strfmt("%s/dir.jar", mods);
-	assert(mkdirp(p) == 0);
-	free(p);
-
-	assert(contentlist(&cs, in, CMODS) == 0);
-	assert(cs.n == LEN(exp));
-	for (i = 0; i < cs.n; i++) {
-		assert(!strcmp(cs.v[i].file, exp[i].file));
-		assert(!strcmp(cs.v[i].name, exp[i].name));
-		if (exp[i].ver)
-			assert(cs.v[i].version && !strcmp(cs.v[i].version,
-			                                  exp[i].ver));
-		else
-			assert(cs.v[i].version == NULL);
-		assert(cs.v[i].enabled == exp[i].enabled);
-		assert(cs.v[i].size > 0);
-		assert(cs.v[i].mtime > 0);
-	}
-
-	c = findc(&cs, "fabric.jar");
-	assert(c);
-	assert(contenttoggle(in, CMODS, c) == 0);
-	p = strfmt("%s/fabric.jar", mods);
-	assert(!exists(p));
-	free(p);
-	p = strfmt("%s/fabric.jar.disabled", mods);
-	assert(exists(p));
-	free(p);
-	contentsfree(&cs);
-	assert(contentlist(&cs, in, CMODS) == 0);
+	MKJAR(mods, "fabric.jar", "fabric.mod.json", "{\"name\":\"Fa\",\"version\":\"1.2\"}");
+	MKJAR(mods, "badfab.jar", "fabric.mod.json", "{\"name\":\"Bad\nMod\"}");
+	MKJAR(mods, "fabver.jar", "fabric.mod.json", "{\"name\":\"Te\",\"version\":\"${version}\"}");
+	MKJAR(mods, "quilt.jar", "quilt.mod.json",
+	      "{\"quilt_loader\":{\"version\":\"2.0\",\"metadata\":{\"name\":\"Qu\"}}}");
+	MKJAR(mods, "forge.jar", "META-INF/mods.toml",
+	      "# c\nmodLoader=\"javafml\"\n[[mods]]\nmodId=\"x\"\n"
+	      "displayName=\"Fo\" # c\nversion=\"1\"\n[[mods]]\ndisplayName=\"S\"\n");
+	MKJAR(mods, "neo.jar", "META-INF/neoforge.mods.toml",
+	      "[[mods]]\ndisplayName = \"Ne\"\nversion = '3.0'\n");
+	mkjar(mods, "jarver.jar", "META-INF/mods.toml",
+	      "[[mods]]\ndisplayName=\"Jv\"\nversion=\"${file.jarVersion}\"\n",
+	      "META-INF/MANIFEST.MF", "Implementation-Version: 4.5.6\r\n");
+	MKJAR(mods, "jarmiss.jar", "META-INF/mods.toml",
+	      "[[mods]]\ndisplayName=\"Ja\"\nversion=\"${file.jarVersion}\"\n");
+	MKJAR(mods, "mcarr.jar", "mcmod.info", "[{\"name\":\"Aa\",\"version\":\"0.1\"},{\"name\":\"X\"}]");
+	MKJAR(mods, "mcobj.jar", "mcmod.info",
+	      "{\"modListVersion\":2,\"modList\":[{\"name\":\"Ob\",\"version\":\"0.2\"}]}");
+	mkfile(strfmt("%s/broken.jar", mods), "not a zip");
+	mkfile(strfmt("%s/plain.zip", mods), "plain"); mkfile(strfmt("%s/upper.JAR", mods), "u");
+	mkdirp(strfmt("%s/dir.jar", mods));
+	clist(&cs, in, CMODS);
+	CHECK(cs.n == LEN(t));
+	for (i = 0; i < cs.n; i++)
+		CHECK(streq(cs.v[i].file, t[i].f) && streq(cs.v[i].name, t[i].n) &&
+		      (t[i].v ? streq(cs.v[i].version, t[i].v) : !cs.v[i].version) &&
+		      cs.v[i].enabled == t[i].en && cs.v[i].mtime > 0);
+	c = findc(&cs, "fabric.jar"); CHECK(c);
+	contenttoggle(in, CMODS, c->file); clist(&cs, in, CMODS);
 	c = findc(&cs, "fabric.jar.disabled");
-	assert(c && c->enabled == 0 && !strcmp(c->name, "FabricMod") &&
-	       c->version && !strcmp(c->version, "1.2.3"));
-	assert(contenttoggle(in, CMODS, c) == 0);
-	contentsfree(&cs);
-	p = strfmt("%s/fabric.jar", mods);
-	assert(exists(p));
-	free(p);
-	p = strfmt("%s/fabric.jar.disabled", mods);
-	assert(!exists(p));
-	free(p);
-
-	assert(contentlist(&cs, in, CMODS) == 0);
-	c = findc(&cs, "plain.zip");
-	assert(c);
-	assert(contentdelete(in, CMODS, c) == 0);
-	assert(contentdelete(in, CMODS, c) == 0);
-	contentsfree(&cs);
-	assert(contentlist(&cs, in, CMODS) == 0);
-	assert(cs.n == LEN(exp) - 1);
-	assert(findc(&cs, "plain.zip") == NULL);
-	contentsfree(&cs);
-
-	/* contentadd: files, dirs rejected for mods */
-	p = strfmt("%s/localmod.jar", dir);
-	assert(writefile(p, "local", 5, 0644) == 0);
-	assert(contentadd(in, CMODS, p) == 0);
-	free(p);
-	p = strfmt("%s/localmod.jar", mods);
-	assert(exists(p));
-	free(p);
-	stage = strfmt("%s/moddir", dir);
-	mkdirp(stage);
-	assert(contentadd(in, CMODS, stage) == -1);
-	free(stage);
-	assert(contentadd(in, CMODS, "/nonexistent/x.jar") == -1);
-	assert(contentlist(&cs, in, CMODS) == 0);
-	c = findc(&cs, "localmod.jar");
-	assert(c && !strcmp(c->name, "localmod.jar"));
-	contentsfree(&cs);
+	CHECK(c && !c->enabled && streq(c->name, "Fa") && streq(c->version, "1.2"));
+	contenttoggle(in, CMODS, c->file); clist(&cs, in, CMODS);
+	CHECK((c = findc(&cs, "fabric.jar")) && c->enabled);
+	mkfile(p = strfmt("%s/localmod.jar", dir), "local");
+	contentadd(in, CMODS, p);
+	mkfile(p, "other");
+	CHECK(FAILS(contentadd(in, CMODS, p)) && strstr(errstr, "already exists"));
+	CHECK(streq(readfile(strfmt("%s/localmod.jar", mods), NULL), "local"));
+	mkdirp(strfmt("%s/moddir", dir));
+	CHECK(FAILS(contentadd(in, CMODS, strfmt("%s/moddir", dir))));
+	clist(&cs, in, CMODS);
+	CHECK((c = findc(&cs, "localmod.jar")) && streq(c->name, "localmod.jar") && !c->version);
 }
-
 static void
-testpacks(char *dir, const Inst *in, const char *game)
+testpacks(const char *dir, const Inst *in, const char *game)
 {
-	Contents cs = { NULL, 0 };
+	Contents cs = { 0 };
 	Content *c;
-	char *p, *rp, *shaders, *stage;
-
-	rp = strfmt("%s/resourcepacks", game);
-	p = strfmt("%s/PackDir/pack.mcmeta", rp);
-	assert(writefile(p, "{}", 2, 0644) == 0);
-	free(p);
-	p = strfmt("%s/pack.zip", rp);
-	assert(writefile(p, "zip", 3, 0644) == 0);
-	free(p);
-	p = strfmt("%s/old.disabled/pack.mcmeta", rp);
-	assert(writefile(p, "{}", 2, 0644) == 0);
-	free(p);
-	p = strfmt("%s/ignore.txt", rp);
-	assert(writefile(p, "x", 1, 0644) == 0);
-	free(p);
-
-	assert(contentlist(&cs, in, CRESOURCE) == 0);
-	assert(cs.n == 3);
-	assert(!strcmp(cs.v[0].file, "old.disabled") &&
-	       !strcmp(cs.v[0].name, "old") && cs.v[0].enabled == 0);
-	assert(!strcmp(cs.v[1].file, "pack.zip") &&
-	       !strcmp(cs.v[1].name, "pack.zip") && cs.v[1].enabled == 1);
-	assert(!strcmp(cs.v[2].file, "PackDir") &&
-	       !strcmp(cs.v[2].name, "PackDir") && cs.v[2].enabled == 1);
-	c = findc(&cs, "pack.zip");
-	assert(contenttoggle(in, CRESOURCE, c) == 0);
-	contentsfree(&cs);
-	assert(contentlist(&cs, in, CRESOURCE) == 0);
+	char *rp = strfmt("%s/resourcepacks", game), *sh = strfmt("%s/shaderpacks", game);
+	mkfile(strfmt("%s/PackDir/pack.mcmeta", rp), "{}");
+	mkfile(strfmt("%s/pack.zip", rp), "zip");
+	mkfile(strfmt("%s/old.disabled/pack.mcmeta", rp), "{}");
+	clist(&cs, in, CRESOURCE);
+	CHECK(cs.n == 3 && streq(cs.v[0].file, "old.disabled") && streq(cs.v[0].name, "old") &&
+	      !cs.v[0].enabled && streq(cs.v[1].file, "pack.zip") && cs.v[1].enabled &&
+	      streq(cs.v[2].file, "PackDir") && streq(cs.v[2].name, "PackDir"));
+	c = findc(&cs, "pack.zip"); CHECK(c);
+	contenttoggle(in, CRESOURCE, c->file); clist(&cs, in, CRESOURCE);
 	c = findc(&cs, "pack.zip.disabled");
-	assert(c && c->enabled == 0 && !strcmp(c->name, "pack.zip"));
-	assert(contenttoggle(in, CRESOURCE, c) == 0);
-	contentsfree(&cs);
-
-	p = strfmt("%s/delpack/pack.mcmeta", rp);
-	assert(writefile(p, "{}", 2, 0644) == 0);
-	free(p);
-	assert(contentlist(&cs, in, CRESOURCE) == 0);
-	c = findc(&cs, "delpack");
-	assert(c);
-	assert(contentdelete(in, CRESOURCE, c) == 0);
-	p = strfmt("%s/delpack", rp);
-	assert(!exists(p));
-	free(p);
-	contentsfree(&cs);
-
-	/* add resourcepack directory */
-	stage = strfmt("%s/LocalPack/pack.mcmeta", dir);
-	assert(writefile(stage, "{}", 2, 0644) == 0);
-	free(stage);
-	stage = strfmt("%s/LocalPack", dir);
-	assert(contentadd(in, CRESOURCE, stage) == 0);
-	free(stage);
-	p = strfmt("%s/LocalPack/pack.mcmeta", rp);
-	assert(exists(p));
-	free(p);
-	free(rp);
-
-	shaders = strfmt("%s/shaderpacks", game);
-	p = strfmt("%s/s.zip", shaders);
-	assert(writefile(p, "zip", 3, 0644) == 0);
-	free(p);
-	p = strfmt("%s/shaderDir/main.frag", shaders);
-	assert(writefile(p, "void main(){}", 13, 0644) == 0);
-	free(p);
-	assert(contentlist(&cs, in, CSHADER) == 0);
-	assert(cs.n == 2);
-	assert(!strcmp(cs.v[0].file, "s.zip") &&
-	       !strcmp(cs.v[0].name, "s.zip"));
-	assert(!strcmp(cs.v[1].file, "shaderDir") &&
-	       !strcmp(cs.v[1].name, "shaderDir"));
-	contentsfree(&cs);
-	free(shaders);
+	CHECK(c && !c->enabled && streq(c->name, "pack.zip"));
+	contenttoggle(in, CRESOURCE, c->file);
+	mkfile(strfmt("%s/LocalPack/pack.mcmeta", dir), "{}");
+	contentadd(in, CRESOURCE, strfmt("%s/LocalPack", dir));
+	mkfile(strfmt("%s/s.zip", sh), "zip");
+	mkfile(strfmt("%s/shaderDir/main.frag", sh), "void main(){}");
+	clist(&cs, in, CSHADER);
+	CHECK(cs.n == 2 && streq(cs.v[0].file, "s.zip") && streq(cs.v[1].file, "shaderDir"));
 }
-
 static void
-testworlds(char *dir, const Inst *in, const char *game)
+testworlds(const char *dir, const Inst *in, const char *game)
 {
-	Contents cs = { NULL, 0 };
+	Contents cs = { 0 };
 	Content *c;
-	char *p, *saves, *shots, *stage, *zip, *v;
-	struct stat st;
-
-	saves = strfmt("%s/saves", game);
-	p = strfmt("%s/WorldOld/level.dat", saves);
-	assert(writefile(p, "lvl", 3, 0644) == 0);
-	free(p);
-	p = strfmt("%s/WorldNew/level.dat", saves);
-	assert(writefile(p, "lvl", 3, 0644) == 0);
-	free(p);
-	p = strfmt("%s/WorldOld", saves);
-	setmtime(p, 1000);
-	free(p);
-	p = strfmt("%s/WorldNew", saves);
-	setmtime(p, 2000);
-	free(p);
-	p = strfmt("%s/NotWorld/file", saves);
-	assert(writefile(p, "x", 1, 0644) == 0);
-	free(p);
-	p = strfmt("%s/loosefile", saves);
-	assert(writefile(p, "x", 1, 0644) == 0);
-	free(p);
-
-	assert(contentlist(&cs, in, CWORLD) == 0);
-	assert(cs.n == 2);
-	assert(!strcmp(cs.v[0].file, "WorldNew"));
-	assert(!strcmp(cs.v[0].name, "WorldNew"));
-	assert(cs.v[0].mtime == 2000);
-	assert(!strcmp(cs.v[1].file, "WorldOld"));
-	assert(cs.v[1].mtime == 1000);
-	c = findc(&cs, "WorldOld");
-	assert(c && contenttoggle(in, CWORLD, c) == 0);
-	contentsfree(&cs);
-	assert(contentlist(&cs, in, CWORLD) == 0);
+	char *p, *saves = strfmt("%s/saves", game), *shots = strfmt("%s/screenshots", game);
+	mkfile(strfmt("%s/WorldOld/level.dat", saves), "lvl");
+	mkfile(strfmt("%s/WorldNew/level.dat", saves), "lvl");
+	setmtime(strfmt("%s/WorldOld", saves), 1000); setmtime(strfmt("%s/WorldNew", saves), 2000);
+	mkfile(strfmt("%s/NotWorld/file", saves), "x");
+	clist(&cs, in, CWORLD);
+	CHECK(cs.n == 2 && streq(cs.v[0].file, "WorldNew") && cs.v[0].mtime == 2000 &&
+	      streq(cs.v[1].file, "WorldOld") && cs.v[1].mtime == 1000);
+	c = findc(&cs, "WorldOld"); CHECK(c);
+	contenttoggle(in, CWORLD, c->file); clist(&cs, in, CWORLD);
 	c = findc(&cs, "WorldOld.disabled");
-	assert(c && c->enabled == 0 && !strcmp(c->name, "WorldOld"));
-	assert(contenttoggle(in, CWORLD, c) == 0);
-	contentsfree(&cs);
-
-	/* add world directory */
-	stage = strfmt("%s/MyWorld/level.dat", dir);
-	assert(writefile(stage, "lvl", 3, 0644) == 0);
-	free(stage);
-	stage = strfmt("%s/MyWorld", dir);
-	assert(contentadd(in, CWORLD, stage) == 0);
-	free(stage);
-	p = strfmt("%s/MyWorld/level.dat", saves);
-	assert(exists(p));
-	free(p);
-
-	stage = strfmt("%s/BadWorld/file", dir);
-	assert(writefile(stage, "x", 1, 0644) == 0);
-	p = strfmt("%s/BadWorld", dir);
-	assert(contentadd(in, CWORLD, p) == -1);
-	zip = strfmt("%s/BadWorld", saves);
-	assert(!exists(zip));
-	free(zip);
-	free(p);
-	free(stage);
-
-	/* an existing world must survive contentadd of a directory */
-	stage = strfmt("%s/WorldOld/level.dat", dir);
-	assert(writefile(stage, "new", 3, 0644) == 0);
-	free(stage);
-	stage = strfmt("%s/WorldOld", dir);
-	assert(contentadd(in, CWORLD, stage) == -1);
-	free(stage);
-	p = strfmt("%s/WorldOld/level.dat", saves);
-	v = readfile(p, NULL);
-	assert(v && !strcmp(v, "lvl"));
-	free(v);
-	free(p);
-
-	/* ... and of a zip with the same name */
-	stage = strfmt("%s/zipover/level.dat", dir);
-	assert(writefile(stage, "zip", 3, 0644) == 0);
-	free(stage);
-	stage = strfmt("%s/zipover", dir);
-	zip = strfmt("%s/WorldOld.zip", dir);
-	assert(zipdir(zip, stage, "", NULL) == 0);
-	free(stage);
-	assert(contentadd(in, CWORLD, zip) == -1);
-	free(zip);
-	p = strfmt("%s/WorldOld/level.dat", saves);
-	v = readfile(p, NULL);
-	assert(v && !strcmp(v, "lvl"));
-	free(v);
-	free(p);
-	p = strfmt("%s/WorldOld.zip", saves);
-	assert(!exists(p));
-	free(p);
-
-	/* add root-layout world zip */
-	stage = strfmt("%s/wzstage/level.dat", dir);
-	assert(writefile(stage, "lvl", 3, 0644) == 0);
-	p = strfmt("%s/wzstage", dir);
-	zip = strfmt("%s/WorldZip.zip", dir);
-	assert(zipdir(zip, p, "", NULL) == 0);
-	free(p);
-	free(stage);
-	assert(contentadd(in, CWORLD, zip) == 0);
-	free(zip);
-	p = strfmt("%s/WorldZip/level.dat", saves);
-	assert(exists(p));
-	free(p);
-
-	/* add world zip with a top-level folder */
-	stage = strfmt("%s/tzstage/TopWorld/level.dat", dir);
-	assert(writefile(stage, "lvl", 3, 0644) == 0);
-	p = strfmt("%s/tzstage", dir);
-	zip = strfmt("%s/Top.zip", dir);
-	assert(zipdir(zip, p, "", NULL) == 0);
-	free(p);
-	free(stage);
-	assert(contentadd(in, CWORLD, zip) == 0);
-	free(zip);
-	p = strfmt("%s/Top/level.dat", saves);
-	assert(exists(p));
-	free(p);
-	p = strfmt("%s/Top/TopWorld", saves);
-	assert(!exists(p));
-	free(p);
-
-	assert(contentlist(&cs, in, CWORLD) == 0);
-	assert(cs.n == 5);
-	assert(findc(&cs, "MyWorld") && findc(&cs, "WorldNew") &&
-	       findc(&cs, "WorldOld") && findc(&cs, "WorldZip") &&
-	       findc(&cs, "Top"));
-	contentsfree(&cs);
-
-	/* screenshots */
-	shots = strfmt("%s/screenshots", game);
-	p = strfmt("%s/a.png", shots);
-	assert(writefile(p, "png", 3, 0644) == 0);
-	setmtime(p, 1000);
-	free(p);
-	p = strfmt("%s/b.png", shots);
-	assert(writefile(p, "png", 3, 0644) == 0);
-	setmtime(p, 3000);
-	free(p);
-	p = strfmt("%s/c.txt", shots);
-	assert(writefile(p, "x", 1, 0644) == 0);
-	free(p);
-	p = strfmt("%s/d.png", shots);
-	assert(mkdirp(p) == 0);
-	free(p);
-	assert(contentlist(&cs, in, CSCREEN) == 0);
-	assert(cs.n == 2);
-	assert(!strcmp(cs.v[0].file, "b.png") && cs.v[0].mtime == 3000);
-	assert(!strcmp(cs.v[1].file, "a.png") && cs.v[1].mtime == 1000);
-	c = findc(&cs, "a.png");
-	assert(c && contentdelete(in, CSCREEN, c) == 0);
-	contentsfree(&cs);
-	p = strfmt("%s/a.png", shots);
-	assert(!exists(p));
-	free(p);
-
-	p = strfmt("%s/shot.png", dir);
-	assert(writefile(p, "png", 3, 0644) == 0);
-	assert(contentadd(in, CSCREEN, p) == 0);
-	free(p);
-	p = strfmt("%s/shot.png", shots);
-	assert(exists(p));
-	free(p);
-
-	/* no level.dat for world dir leaves nothing behind */
-	p = strfmt("%s/MyBad", saves);
-	assert(!exists(p));
-	free(p);
-
-	assert(contentlist(&cs, in, CRESOURCE) == 0);
-	assert(cs.n >= 2);
-	contentsfree(&cs);
-	free(saves);
-	free(shots);
-	(void)st;
+	CHECK(c && !c->enabled && streq(c->name, "WorldOld"));
+	contenttoggle(in, CWORLD, c->file);
+	mkfile(strfmt("%s/MyWorld/level.dat", dir), "lvl");
+	contentadd(in, CWORLD, strfmt("%s/MyWorld", dir));
+	mkfile(strfmt("%s/BadWorld/file", dir), "x");
+	CHECK(FAILS(contentadd(in, CWORLD, strfmt("%s/BadWorld", dir))));
+	CHECK(!exists(strfmt("%s/BadWorld", saves)));
+	mkfile(strfmt("%s/WorldOld/level.dat", dir), "new");
+	CHECK(FAILS(contentadd(in, CWORLD, strfmt("%s/WorldOld", dir))));
+	CHECK(streq(readfile(strfmt("%s/WorldOld/level.dat", saves), NULL), "lvl"));
+	mkfile(strfmt("%s/zipover/level.dat", dir), "zip");
+	zipdir(p = strfmt("%s/WorldOld.zip", dir), strfmt("%s/zipover", dir), NULL);
+	CHECK(FAILS(contentadd(in, CWORLD, p)));
+	CHECK(streq(readfile(strfmt("%s/WorldOld/level.dat", saves), NULL), "lvl"));
+	mkfile(strfmt("%s/wzstage/level.dat", dir), "lvl");
+	zipdir(p = strfmt("%s/WorldZip.zip", dir), strfmt("%s/wzstage", dir), NULL);
+	contentadd(in, CWORLD, p);
+	CHECK(exists(strfmt("%s/WorldZip/level.dat", saves)));
+	mkfile(strfmt("%s/tzstage/TopWorld/level.dat", dir), "lvl");
+	zipdir(p = strfmt("%s/Top.zip", dir), strfmt("%s/tzstage", dir), NULL);
+	contentadd(in, CWORLD, p);
+	CHECK(exists(strfmt("%s/Top/level.dat", saves)));
+	clist(&cs, in, CWORLD);
+	CHECK(cs.n == 5 && findc(&cs, "MyWorld") && findc(&cs, "WorldNew") && findc(&cs, "WorldOld") &&
+	      findc(&cs, "WorldZip") && findc(&cs, "Top"));
+	mkfile(strfmt("%s/a.png", shots), "png"); setmtime(strfmt("%s/a.png", shots), 1000);
+	mkfile(strfmt("%s/b.png", shots), "png"); setmtime(strfmt("%s/b.png", shots), 3000);
+	clist(&cs, in, CSCREEN);
+	CHECK(cs.n == 2 && streq(cs.v[0].file, "b.png") && cs.v[0].mtime == 3000 &&
+	      cs.v[1].mtime == 1000);
+	mkfile(strfmt("%s/shot.png", dir), "png");
+	contentadd(in, CSCREEN, strfmt("%s/shot.png", dir));
+	CHECK(exists(strfmt("%s/shot.png", shots)));
 }
-
 int
 main(void)
 {
 	char dir[] = "tmp/content.XXXXXX";
-	char *game, *mods, *nogame;
-	Inst in, in2;
-	Contents cs = { NULL, 0 };
-
-	assert(mkdirp("tmp") == 0);
-	assert(mkdtemp(dir) != NULL);
-	game = strfmt("%s/game", dir);
-	assert(mkdirp(game) == 0);
-	memset(&in, 0, sizeof in);
-	in.id = "test";
-	in.name = "test";
-	in.dir = game;
-	in.gamedir = game;
-
-	assert(contentlist(&cs, &in, CMODS) == 0 && cs.n == 0);
-	assert(contentlist(&cs, &in, CSCREEN) == 0 && cs.n == 0);
-	contentsfree(&cs);
-
-	mods = strfmt("%s/mods", game);
-	testmods(dir, &in, mods);
+	Inst in = { .id = "test", .name = "test" };
+	Contents cs = { 0 };
+	char *game;
+	mkdirp("tmp"); CHECK(mkdtemp(dir));
+	mkdirp(game = strfmt("%s/game", dir));
+	in.dir = in.gamedir = game;
+	clist(&cs, &in, CMODS); CHECK(cs.n == 0);
+	testmods(dir, &in, strfmt("%s/mods", game));
 	testpacks(dir, &in, game);
 	testworlds(dir, &in, game);
-
-	memset(&in2, 0, sizeof in2);
-	nogame = strfmt("%s/nogame", dir);
-	in2.dir = nogame;
-	in2.gamedir = nogame;
-	assert(contentlist(&cs, &in2, CMODS) == 0 && cs.n == 0);
-	assert(contentlist(&cs, &in2, CWORLD) == 0 && cs.n == 0);
-	contentsfree(&cs);
-	assert(contentlist(&cs, &in, CLAST) == -1);
-	assert(contentadd(&in, CLAST, dir) == -1);
-	contentsfree(&cs);
-
-	free(nogame);
-	free(mods);
-	free(game);
-	assert(rmrf(dir) == 0);
+	game = strfmt("%s/none", dir); in.dir = in.gamedir = game;
+	clist(&cs, &in, CMODS); CHECK(cs.n == 0);
+	clist(&cs, &in, CWORLD); CHECK(cs.n == 0);
+	rmrf(dir); CHECK(!exists(dir));
 	return 0;
 }

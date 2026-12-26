@@ -31,7 +31,8 @@ compatible data directory, is keyboard driven, and is configured by editing
 ## Requirements
 
 - C compiler, `make`, `pkg-config`
-- ncursesw, libcurl, libarchive
+- ncursesw, libcurl, libarchive, OpenSSL libcrypto
+- at run time `cp`, `rm` and, for logs and notes, a pager and an editor
 
 Java is optional: if no installed Java matches an instance, minecraft-tui can
 download a runtime.
@@ -44,7 +45,8 @@ Edit `config.mk` to change `PREFIX` or `VERSION`, then:
 	make install
 
 `make` copies `config.def.h` to `config.h` if it does not exist yet.
-`make check` runs the tests, and `make uninstall` removes the binary and man
+`make check` runs the tests, `make check-ui` those of the interface (needs
+python), and `make uninstall` removes the binary and man
 page.
 
 ## Running
@@ -67,8 +69,8 @@ minecraft-tui(1) for all options.
 
 Copy `config.def.h` to `config.h` and edit it, then rebuild. It contains the
 network URLs, download and cache limits, the Microsoft client id, default
-memory and JVM arguments, the automatic Java download switch, the opener and
-editor programs, timeout and colour table.
+memory and JVM arguments, the automatic Java download switch, the opener,
+editor and pager programs, timeout and colour table.
 
 ## Sharing data with Prism Launcher
 

@@ -90,7 +90,7 @@ directly. Only with
 .TP
 .B \-L
 List instances and exit, one per line, as instance id, name, Minecraft
-version and loader component id separated by tabs. Unset fields are empty.
+version and loader separated by tabs. Unset fields are empty.
 .SH INSTANCES
 The main screen lists instances in groups with their Minecraft version,
 loader and play time; an Ungrouped header appears when other groups exist.
@@ -121,9 +121,8 @@ Kill the selected running instance after confirmation.
 Open the instance screen.
 .TP
 .B a
-Create an instance: choose a Minecraft version (releases only; press
-.B s
-to include snapshots and older versions), a loader (Vanilla, Fabric, Quilt,
+Create an instance: choose a Minecraft version (the first row shows
+snapshots and older versions too), a loader (Vanilla, Fabric, Quilt,
 Forge or NeoForge) and, for a loader, its version (recommended preselected,
 else newest), then a name, defaulting to the Minecraft version and loader
 name.
@@ -141,7 +140,9 @@ is expanded.
 Browse Modrinth modpacks: search, choose a modpack and a version, and install
 it as a new instance. In the hits list,
 .B >
-loads the next page.
+loads the next page in place of the current one and
+.B <
+goes back a page.
 .TP
 .B r
 Rename the selected instance.
@@ -167,7 +168,10 @@ Open the selected instance's directory with the opener.
 .B L
 Show the instance's
 .B mctui.log
-in a pager.
+in the pager:
+.B $PAGER
+if set and nonempty, otherwise the pager from
+.BR config.h .
 .TP
 .B A
 Open the accounts screen.
@@ -200,11 +204,13 @@ Delete the selected entry after confirmation.
 .TP
 .B a
 On the Mods, Resource packs and Shaders tabs, add from Modrinth: search,
-choose a hit and then a version to install. Hits show title and downloads,
-with the description in the help bar, filtered by the instance's Minecraft
-version and, for mods, loader. In the hits list,
+choose a hit and then a version to install. Hits show title, description and
+downloads, filtered by the instance's Minecraft version and, for mods, loader.
+In the hits list,
 .B >
-loads the next page. Adding a mod installs its required dependencies too.
+loads the next page in place of the current one and
+.B <
+goes back a page. Adding a mod installs its required dependencies too.
 .TP
 .B f
 Add a local file by path, expanding a leading
@@ -223,26 +229,23 @@ On a world, launch the instance into that world. On a screenshot, open it
 with the opener.
 .SS Settings
 Unset settings are shown dim as
-.BR "default (value)" ,
-for example
-.BR "default (4096)" .
+.BR default .
 .TP
 .B Enter
 Edit the selected setting.
 .TP
 .B d
-Reset the selected setting to its default. Name, Minecraft version and Loader
+Reset the selected setting to its default. Minecraft version and Loader
 cannot be reset.
 .PP
-The rows are Name, Group, Minecraft version, Loader, Java path, Min memory,
+The rows are Minecraft version, Loader, Java path, Min memory,
 Max memory, JVM arguments, Window width, Window height, Join server,
 Pre-launch command, Wrapper command, Post-exit command and Notes. The Loader
 row includes its version. The Java path row offers Automatic, the installed
 runtimes and a custom path. Memory is in MiB and window dimensions are in
 pixels. Changing the Minecraft version or Loader uses the same pickers as
 creating an instance, including the loader version. Notes opens the
-configured editor on a temporary file in
-.IR datadir .
+configured editor on a temporary file.
 .PP
 Setting a row also sets the matching Prism override in
 .IR instance.cfg :
@@ -255,9 +258,7 @@ the memory rows set
 and
 .B MaxMemAlloc
 with
-.BR OverrideMemory ,
-filling an unset value from
-.BR config.h ;
+.BR OverrideMemory ;
 JVM arguments set
 .B JvmArgs
 and
@@ -268,7 +269,7 @@ and
 .B MinecraftWinHeight
 with
 .BR OverrideWindow ,
-defaulting an unset value to 854 or 480; the command rows set
+where an unset one is taken as 854 or 480; the command rows set
 .BR PreLaunchCommand ,
 .B WrapperCommand
 or
@@ -398,6 +399,13 @@ Editor for Notes; the editor from
 .B config.h
 is used when unset. May contain arguments.
 .TP
+.B PAGER
+Pager for
+.BR L ;
+the pager from
+.B config.h
+is used when unset or empty. May contain arguments.
+.TP
 .B JAVA_HOME " and " PATH
 Searched for Java installations.
 .TP
@@ -415,9 +423,9 @@ which is created from
 .B config.def.h
 on the first build and compiled in. It sets the network URLs, parallel
 download limit and metadata cache age, the Microsoft client id, default
-memory limits and JVM arguments, automatic Java runtime download, the opener
-and editor programs, the refresh interval and the colour table. Rebuild after
-editing it.
+memory limits and JVM arguments, automatic Java runtime download, the opener,
+editor and pager programs, the refresh interval and the colour table. Rebuild
+after editing it.
 .SH NOTES
 Microsoft login needs your own Azure application client id in
 .B msaclientid

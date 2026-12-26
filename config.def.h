@@ -26,6 +26,7 @@ static const int autojava      = 1;     /* download a matching runtime if none i
 /* programs; the file or directory is appended as the last argument */
 static const char *opener      = "xdg-open";
 static const char *editor      = "vi";  /* if $EDITOR is unset */
+static const char *pager       = "less +G"; /* for logs, if $PAGER is unset */
 
 #ifdef UICONFIG /* only seen by ui.c and main.c */
 /* appearance: foreground, background (-1 = terminal default), attributes */

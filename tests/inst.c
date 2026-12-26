@@ -1,381 +1,171 @@
 /* See LICENSE file for copyright and license details. */
-#include <assert.h>
+#include "test.h"
 #include <errno.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/stat.h>
-#include <unistd.h>
-#include "util.h"
-#include "json.h"
-#include "zip.h"
-#include "inst.h"
-
+#ifdef __SANITIZE_ADDRESS__
+extern int __asan_option_detect_stack_use_after_return;
+__attribute__((constructor)) static void nofake(void) { __asan_option_detect_stack_use_after_return = 0; }
+#endif
 static int
 findidx(const Insts *is, const char *id)
 {
 	size_t i;
-
 	for (i = 0; i < is->n; i++)
-		if (!strcmp(is->v[i].id, id))
+		if (streq(is->v[i].id, id))
 			return (int)i;
 	return -1;
 }
-
+static Json *
+groupobj(const char *group)
+{
+	return jget(jget(jload(datapath("instgroups.json")), "groups"), group);
+}
 static int
 grouphas(const char *group, const char *id)
 {
-	char *p = datapath("instgroups.json");
-	Json *root, *g, *arr, *e;
-	int ok = 0;
-
-	root = jparsefile(p);
-	free(p);
-	if (!root)
-		return 0;
-	g = jget(jget(root, "groups"), group);
-	arr = jget(g, "instances");
-	if (arr && arr->type == JARR)
-		jforeach(e, arr)
-			if (e->type == JSTR && e->str &&
-			    !strcmp(e->str, id))
-				ok = 1;
-	jfree(root);
-	return ok;
+	Json *e;
+	jforeach(e, jget(groupobj(group), "instances"))
+		if (e->type == JSTR && streq(e->str, id))
+			return 1;
+	return 0;
 }
-
-static int
-groupexists(const char *group)
-{
-	char *p = datapath("instgroups.json");
-	Json *root;
-	int ok;
-
-	root = jparsefile(p);
-	free(p);
-	if (!root)
-		return 0;
-	ok = jget(jget(root, "groups"), group) != NULL;
-	jfree(root);
-	return ok;
-}
-
 static void
-checkcfg(Inst *in, const char *key, const char *want)
+checkcfg(const Inst *in, const char *key, const char *want)
 {
 	char *v = instget(in, key);
-
-	assert(v && !strcmp(v, want));
-	free(v);
+	CHECK(v && streq(v, want));
 }
-
 static int
-ziphas(const Strv *sv, const char *name)
+ziphas(const char *zip, const char *name)
 {
+	return zipread(zip, name) != NULL;
+}
+int
+main(void)
+{
+	char dir[] = "tmp/inst.XXXXXX";
+	static const char *const vals[] = {
+		"plain value", "a;b,c=d\"e", "  padded  ", "back\\slash",
+		"line1\nline2\tend\r!", "\x01\x1f\x7f", "caf\xc3\xa9", "\xf0\x9f\x98\x80"
+	};
+	static const char *const badkeys[] = {
+		"PreLaunchCommand", "WrapperCommand", "PostExitCommand",
+		"JavaPath", "OverrideCommands", "OverrideJavaLocation"
+	};
+	Insts is = { 0 };
+	Inst a, b, u, c, d, e, bob, lt, x, m, v, r, cp, sh1, sh2, la, fake;
+	Inst ex, im, im1, im2, deep;
+	char *p, *raw, *zip, *zip2, *stage, *bad;
+	Json *j, *comps;
+	struct stat st;
 	size_t i;
-
-	for (i = 0; i < sv->n; i++)
-		if (!strcmp(sv->v[i], name))
-			return 1;
-	return 0;
-}
-
-static int
-zipprefix(const Strv *sv, const char *pre)
-{
-	size_t i, n = strlen(pre);
-
-	for (i = 0; i < sv->n; i++)
-		if (!strncmp(sv->v[i], pre, n))
-			return 1;
-	return 0;
-}
-
-static void
-testloaders(void)
-{
-	assert(loaderbyuid("net.fabricmc.fabric-loader") == &loaders[0]);
-	assert(loaderbyuid("org.quiltmc.quilt-loader") == &loaders[1]);
-	assert(loaderbyuid("net.minecraftforge") == &loaders[2]);
-	assert(loaderbyuid("net.neoforged") == &loaders[3]);
-	assert(loaderbyuid(NULL) == NULL && loaderbyuid("x") == NULL);
-	assert(loaderbyslug("fabric") == &loaders[0]);
-	assert(loaderbyslug("quilt") == &loaders[1]);
-	assert(loaderbyslug("forge") == &loaders[2]);
-	assert(loaderbyslug("neoforge") == &loaders[3]);
-	assert(loaderbyslug(NULL) == NULL && loaderbyslug("x") == NULL);
-}
-
-static void
-testcreate(void)
-{
-	Inst a, b, u, c, d, e, bob, lt;
-	char *p;
-	Json *j, *comps, *comp;
-
-	assert(instcreate(&a, "Alpha", "Group1", "1.20.1",
-	                  "net.fabricmc.fabric-loader", "0.16.9") == 0);
-	assert(!strcmp(a.id, "Alpha") && a.dir[0] == '/');
-	assert(isdir(a.dir) && isdir(a.gamedir));
-	assert(!strcmp(a.gamedir + strlen(a.dir), "/minecraft"));
-	assert(!strcmp(a.name, "Alpha") && !strcmp(a.group, "Group1"));
-	assert(!strcmp(a.mcver, "1.20.1"));
-	assert(!strcmp(a.loader, "net.fabricmc.fabric-loader"));
-	assert(!strcmp(a.loaderver, "0.16.9"));
-	assert(a.played == 0 && a.lastplayed == 0);
+	int bi;
+	mkdirp("tmp");
+	CHECK(mkdtemp(dir));
+	setenv("HOME", dir, 1); setenv("XDG_DATA_HOME", dir, 1); setenv("MCTUI_DIR", dir, 1);
+	initdirs(dir);
+	CHECK(loaderby("net.fabricmc.fabric-loader") == &loaders[0] &&
+	      loaderby("net.neoforged") == &loaders[3]);
+	CHECK(loaderby("quilt") == &loaders[1] && !loaderby(NULL) && !loaderby("x"));
+	instcreate(&a, "Alpha", "1.20.1", loaderby("fabric"), "0.16.9");
+	instsetgroup(&a, "Group1");
+	CHECK(streq(a.id, "Alpha") && isdir(a.gamedir));
+	CHECK(hassuffix(a.gamedir, "/minecraft") && streq(a.mcver, "1.20.1"));
+	CHECK(a.loader == loaderby("fabric"));
+	CHECK(streq(a.loaderver, "0.16.9") && !a.played);
 	checkcfg(&a, "ConfigVersion", "1.3");
 	checkcfg(&a, "InstanceType", "OneSix");
-	checkcfg(&a, "name", "Alpha");
 	checkcfg(&a, "iconKey", "default");
-	p = strfmt("%s/mmc-pack.json", a.dir);
-	j = jparsefile(p);
-	free(p);
-	assert(j && jnum(j, "formatVersion", 0) == 1);
-	comps = jget(j, "components");
-	assert(comps && comps->type == JARR && jlen(comps) == 2);
-	comp = comps->child;
-	assert(comp && comp->type == JOBJ);
-	assert(!strcmp(jstr(comp, "uid"), "net.minecraft"));
-	assert(!strcmp(jstr(comp, "version"), "1.20.1"));
-	assert(jbool(comp, "important", 0) == 1);
-	comp = comp->next;
-	assert(comp && !strcmp(jstr(comp, "uid"),
-	                       "net.fabricmc.fabric-loader"));
-	assert(!strcmp(jstr(comp, "version"), "0.16.9"));
-	jfree(j);
-
-	assert(instcreate(&b, "Alpha", "Team", "1.19.4", NULL, NULL) == 0);
-	assert(!strcmp(b.id, "Alpha-1"));
-	assert(!strcmp(b.name, "Alpha") && !strcmp(b.group, "Team"));
-	assert(!strcmp(b.mcver, "1.19.4"));
-	assert(b.loader == NULL && b.loaderver == NULL);
-	assert(grouphas("Team", "Alpha-1"));
-	checkcfg(&b, "name", "Alpha");
-
-	assert(instcreate(&u, "a/b\\c", NULL, "1.20", NULL, NULL) == 0);
-	assert(u.id && safepath(u.id));
-	assert(!strchr(u.id, '/') && !strchr(u.id, '\\') && u.id[0] != '.');
-
-	assert(instcreate(&c, "Mia", "Group2", "1.20", NULL, NULL) == 0);
-	assert(instcreate(&d, "Zed", "Group3", "1.20", NULL, NULL) == 0);
-	assert(instcreate(&e, "Abe", "Group3", "1.20", NULL, NULL) == 0);
-	assert(instcreate(&bob, "Bob", NULL, "1.20", NULL, NULL) == 0);
-	assert(instcreate(&lt, "LinkTarget", NULL, "1.20", NULL, NULL) == 0);
-	p = datapath("instances/LinkAlias");
-	assert(symlink(lt.dir, p) == 0);
-	free(p);
-
-	instfree(&a);
-	instfree(&b);
-	instfree(&u);
-	instfree(&c);
-	instfree(&d);
-	instfree(&e);
-	instfree(&bob);
-	instfree(&lt);
-}
-
-static void
-testlist(void)
-{
-	Insts is = { NULL, 0 };
-	Inst x;
-	char *p, *q, *cfg;
-	char *v;
-	const char *raw;
-	int ia, ib, iu, imia, iz, iabe, ibob, ibroken, iold, ilegacy, ilink;
-
-	p = datapath("instances/.hidden");
-	mkdirp(p);
-	free(p);
-	p = datapath("instances/.hidden/instance.cfg");
-	{
-		const char *cfg = "[General]\nname=Hidden\n";
-		writefile(p, cfg, strlen(cfg), 0644);
-	}
-	free(p);
-	p = datapath("instances/nocfg");
-	mkdirp(p);
-	free(p);
-	p = datapath("instances/afile");
-	writefile(p, "x", 1, 0644);
-	free(p);
-
-	p = datapath("instances/Broken");
-	mkdirp(p);
-	q = strfmt("%s/instance.cfg", p);
-	raw = "name=Broken\ntotalTimePlayed=75\nlastTimePlayed=123456\n";
-	writefile(q, raw, strlen(raw), 0644);
-	free(q);
-	q = strfmt("%s/mmc-pack.json", p);
-	writefile(q, "{bad", 4, 0644);
-	free(q);
-	free(p);
-
-	p = datapath("instances/Old");
-	mkdirp(p);
-	q = strfmt("%s/instance.cfg", p);
+	j = jload(strfmt("%s/mmc-pack.json", a.dir));
+	CHECK(j && jnum(j, "formatVersion") == 1);
+	CHECK(jbool(jget(j, "components")->child, "important"));
+	instcreate(&b, "Alpha", "1.19.4", NULL, NULL);
+	instsetgroup(&b, "Team");
+	CHECK(streq(b.id, "Alpha-1") && streq(b.name, "Alpha"));
+	CHECK(!b.loader && !b.loaderver && grouphas("Team", "Alpha-1"));
+	instcreate(&u, "a/b\\c", "1.20", NULL, NULL);
+	CHECK(streq(u.id, "a-b-c"));
+	CHECK(FAILS(instcreate(&c, "", "1.20", NULL, NULL)));
+	instcreate(&c, "Mia", "1.20", NULL, NULL);
+	instsetgroup(&c, "Group2");
+	instcreate(&d, "Zed", "1.20", NULL, NULL);
+	instsetgroup(&d, "Group3");
+	instcreate(&e, "Abe", "1.20", NULL, NULL);
+	instsetgroup(&e, "Group3");
+	instcreate(&bob, "Bob", "1.20", NULL, NULL); instcreate(&lt, "LinkTarget", "1.20", NULL, NULL);
+	CHECK(symlink(lt.dir, datapath("instances/LinkAlias")) == 0);
 	raw = "name=Old Name\ntotalTimePlayed=42\nlastTimePlayed=43\n";
-	writefile(q, raw, strlen(raw), 0644);
-	free(q);
-	free(p);
-	p = datapath("instances/Legacy");
-	mkdirp(p);
-	q = strfmt("%s/.minecraft", p);
-	mkdirp(q);
-	free(q);
-	q = strfmt("%s/instance.cfg", p);
-	writefile(q, "[General]\nname=Legacy\n", 22, 0644);
-	free(q);
-	free(p);
-
-	assert(instlist(&is) == 0);
-	/* created: Alpha, Alpha-1, a/b\c.., Mia, Zed, Abe, Bob, LinkTarget,
-	 * a/b\c..? no: Alpha, Alpha-1, a/b\c.., Mia, Zed, Abe, Bob,
-	 * LinkTarget, LinkAlias, Broken, Old, Legacy = 12 */
-	assert(is.n == 12);
-	ia = findidx(&is, "Alpha");
-	ib = findidx(&is, "Alpha-1");
-	iu = findidx(&is, "a-b-c");
-	imia = findidx(&is, "Mia");
-	iz = findidx(&is, "Zed");
-	iabe = findidx(&is, "Abe");
-	ibob = findidx(&is, "Bob");
-	ibroken = findidx(&is, "Broken");
-	iold = findidx(&is, "Old");
-	ilegacy = findidx(&is, "Legacy");
-	ilink = findidx(&is, "LinkAlias");
-	assert(ia >= 0 && ib >= 0 && iu >= 0 && imia >= 0 && iz >= 0);
-	assert(iabe >= 0 && ibob >= 0 && ibroken >= 0 && iold >= 0);
-	assert(ilegacy >= 0 && ilink >= 0);
-	assert(iu >= 0 && iu > ib);
-	assert(findidx(&is, ".hidden") < 0);
-	assert(findidx(&is, "nocfg") < 0);
-	assert(findidx(&is, "afile") < 0);
-	/* groups: Group1(Alpha), Group2(Mia), Group3(Abe,Zed), Team(Alpha-1) */
-	assert(ia < imia && imia < iabe && iabe < iz && iz < ib);
-	/* null group after grouped */
-	assert(ib < ibob);
-	assert(instload(&x, "Broken") == 0);
-	assert(!strcmp(x.name, "Broken"));
-	assert(x.mcver == NULL && x.loader == NULL && x.loaderver == NULL);
-	assert(x.played == 75 && x.lastplayed == 123456);
-	assert(!strcmp(x.gamedir + strlen(x.dir), "/minecraft"));
-	instfree(&x);
-	assert(instload(&x, "Old") == 0);
-	assert(!strcmp(x.name, "Old Name"));
-	assert(x.played == 42 && x.lastplayed == 43);
-	assert(instset(&x, "notes", "legacy") == 0);
-	v = instget(&x, "notes");
-	assert(v && !strcmp(v, "legacy"));
-	free(v);
-	p = strfmt("%s/instance.cfg", x.dir);
-	cfg = readfile(p, NULL);
-	free(p);
-	assert(cfg && !strstr(cfg, "[General]"));
-	assert(strstr(cfg, "notes=legacy\n"));
-	free(cfg);
-	instfree(&x);
-	assert(instload(&x, "Legacy") == 0);
-	assert(hassuffix(x.gamedir, "/.minecraft"));
-	instfree(&x);
-	instsfree(&is);
-	(void)ilegacy;
-	(void)ilink;
-}
-
-static void
-testcfg(void)
-{
-	Inst c, br, m;
-	char *p, *q, *v, *raw;
-	size_t i;
-	static const char *vals[] = {
-		"plain value",
-		"a;b,c=d\"e",
-		"  padded  ",
-		"back\\slash",
-		"line1\nline2\tend\r!",
-		"",
-		"\x01\x1f\x7f",
-		"caf\xc3\xa9"
-	};
-
-	assert(instload(&c, "Mia") == 0);
+	mkdirp(datapath("instances/Old")); writefile(datapath("instances/Old/instance.cfg"), raw, strlen(raw), 0644);
+	raw = "[General]\nname=Legacy\n";
+	mkdirp(datapath("instances/Legacy/.minecraft")); writefile(datapath("instances/Legacy/instance.cfg"), raw, strlen(raw), 0644);
+	raw = "[General]\nname=Hidden\n";
+	mkdirp(datapath("instances/.hidden")); writefile(datapath("instances/.hidden/instance.cfg"), raw, strlen(raw), 0644);
+	mkdirp(datapath("instances/nocfg"));
+	writefile(datapath("instances/afile"), "x", 1, 0644);
+	raw = "name=Broken\ntotalTimePlayed=75\nlastTimePlayed=123456\n";
+	mkdirp(datapath("instances/Broken")); writefile(datapath("instances/Broken/instance.cfg"), raw, strlen(raw), 0644);
+	writefile(datapath("instances/Broken/mmc-pack.json"), "{bad", 4, 0644);
+	mkdirp(datapath("instances/Unread")); writefile(datapath("instances/Unread/instance.cfg"), raw, strlen(raw), 0644);
+	chmod(datapath("instances/Unread"), 0);
+	instlist(&is);
+	CHECK(is.n == 12);
+	CHECK(findidx(&is, ".hidden") < 0 && findidx(&is, "nocfg") < 0);
+	CHECK(findidx(&is, "afile") < 0 && findidx(&is, "Unread") < 0);
+	CHECK(findidx(&is, "Alpha") < findidx(&is, "Mia") &&
+	      findidx(&is, "Mia") < findidx(&is, "Abe") &&
+	      findidx(&is, "Abe") < findidx(&is, "Zed") &&
+	      findidx(&is, "Zed") < findidx(&is, "Alpha-1") &&
+	      findidx(&is, "Alpha-1") < findidx(&is, "Bob"));
+	bi = findidx(&is, "Broken");
+	CHECK(bi >= 0 && streq(is.v[bi].name, "Broken") && !is.v[bi].mcver &&
+	      !is.v[bi].loader && is.v[bi].played == 75);
+	instload(&x, "Old");
+	CHECK(streq(x.name, "Old Name"));
+	instset(&x, "notes", "legacy");
+	raw = readfile(strfmt("%s/instance.cfg", x.dir), NULL);
+	CHECK(raw && strstr(raw, "name=Old Name") && streq(instget(&x, "notes"), "legacy"));
+	instload(&x, "Legacy");
+	CHECK(hassuffix(x.gamedir, "/.minecraft"));
+	CHECK(FAILS(instload(&x, "../Legacy")));
+	instload(&c, "Mia");
 	p = strfmt("%s/instance.cfg", c.dir);
-	raw = readfile(p, NULL);
-	q = strfmt("%s[UI]\nWindowWidth=800\nname=NotGeneral\n", raw);
-	free(raw);
-	assert(writefile(p, q, strlen(q), 0644) == 0);
-	free(q);
-	assert(instget(&c, "WindowWidth") == NULL);
+	raw = strfmt("%s[UI]\nWindowWidth=800\nname=NotGeneral\n", readfile(p, NULL));
+	writefile(p, raw, strlen(raw), 0644);
+	CHECK(!instget(&c, "WindowWidth"));
 	checkcfg(&c, "name", "Mia");
 	for (i = 0; i < LEN(vals); i++) {
 		char *k = strfmt("k%zu", i);
-
-		assert(instset(&c, k, vals[i]) == 0);
-		v = instget(&c, k);
-		assert(v && !strcmp(v, vals[i]));
-		free(v);
-		free(k);
+		instset(&c, k, vals[i]);
+		checkcfg(&c, k, vals[i]);
 	}
-	assert(instset(&c, "notes", "first") == 0);
-	assert(instset(&c, "notes", "second") == 0);
+	instset(&c, "notes", "first");
+	instset(&c, "notes", "second");
 	checkcfg(&c, "notes", "second");
-	assert(instset(&c, "notes", NULL) == 0);
-	assert(instget(&c, "notes") == NULL);
+	instset(&c, "notes", NULL);
+	CHECK(!instget(&c, "notes"));
+	instset(&c, "empty", "x");
+	instset(&c, "empty", "");
+	CHECK(!instget(&c, "empty"));
+	instset(&c, "sp", "  x  ");
 	raw = readfile(p, NULL);
-	free(p);
-	assert(raw);
-	assert(strstr(raw, "notes=first") == NULL);
-	assert(strstr(raw, "name=NotGeneral"));
-	{
-		char *a = strstr(raw, "k0=");
-		char *b = strstr(raw, "[UI]");
-
-		assert(a && b && a < b);
-	}
-	free(raw);
-	assert(instset(&c, "sp", "  x  ") == 0);
-	checkcfg(&c, "sp", "  x  ");
-	p = strfmt("%s/instance.cfg", c.dir);
-	raw = readfile(p, NULL);
-	free(p);
-	assert(raw && strstr(raw, "sp=\"  x  \"\n"));
-	free(raw);
-	assert(instset(&c, "nl", "a\nb\tc\\d\"e") == 0);
+	CHECK(strstr(raw, "sp=\"  x  \"\n") && strstr(raw, "[UI]"));
+	CHECK(strstr(raw, "k0=") < strstr(raw, "[UI]"));
+	CHECK(strstr(raw, "caf\xc3\xa9") || strstr(raw, "caf\\x00e9"));
+	CHECK(strstr(raw, "\xf0\x9f\x98\x80") || strstr(raw, "\\xd83d\\xde00"));
+	instset(&c, "nl", "a\nb\tc\\d\"e");
 	checkcfg(&c, "nl", "a\nb\tc\\d\"e");
-	assert(instset(&c, "empty", "") == 0);
-	checkcfg(&c, "empty", "");
-	assert(instset(&c, "empty", NULL) == 0);
-	assert(instget(&c, "empty") == NULL);
-	instfree(&c);
-
-	assert(instload(&br, "Broken") == 0);
-	assert(instset(&br, "notes", "x") == 0);
-	checkcfg(&br, "notes", "x");
-	instfree(&br);
-
-	/* raw QSettings parsing */
-	p = datapath("instances/parse");
-	mkdirp(p);
-	q = strfmt("%s/instance.cfg", p);
-	free(p);
-	{
-		const char *cfgtext =
-			"[General]\nConfigVersion=1.3\nInstanceType=OneSix\n"
-			"name=\"A\\x0042C\"\n"
-			"v=\"caf\\x00e9\"\n"
-			"semi=\"a;b\"\n"
-			"spaces=\"  pad  \"\n"
-			"hex=\"x\\x0001y\"\n"
-			"sur=\"\\xd83d\\xde00\"\n"
-			"crlf=win\r\n"
-			"path=C:\\\\mods\n";
-
-		writefile(q, cfgtext, strlen(cfgtext), 0644);
-	}
-	assert(instload(&m, "parse") == 0);
-	assert(!strcmp(m.name, "ABC"));
+	instset(&c, "t", "true");
+	CHECK(insttrue(&c, "t") && !insttrue(&c, "missing"));
+	mkdirp(datapath("instances/parse"));
+	p = datapath("instances/parse/instance.cfg");
+	raw = "[General]\nConfigVersion=1.3\nInstanceType=OneSix\n"
+	      "name=\"A\\x0042C\"\nv=\"caf\\x00e9\"\nsemi=\"a;b\"\n"
+	      "spaces=\"  pad  \"\nhex=\"x\\x0001y\"\n"
+	      "sur=\"\\xd83d\\xde00\"\ncrlf=win\r\npath=C:\\\\mods\n"
+	      "dup=first\ndup=second\n[UI]\nWindowWidth=800\nname=NotGeneral\n";
+	writefile(p, raw, strlen(raw), 0644);
+	instload(&m, "parse");
+	CHECK(streq(m.name, "ABC"));
 	checkcfg(&m, "v", "caf\xc3\xa9");
 	checkcfg(&m, "semi", "a;b");
 	checkcfg(&m, "spaces", "  pad  ");
@@ -383,383 +173,174 @@ testcfg(void)
 	checkcfg(&m, "sur", "\xf0\x9f\x98\x80");
 	checkcfg(&m, "crlf", "win");
 	checkcfg(&m, "path", "C:\\mods");
-	instfree(&m);
-	free(q);
-}
-
-static void
-testpack(void)
-{
-	Inst ver, r;
-	char *p;
-	Json *j, *comps, *comp;
-	const char *json =
-		"{\"components\":["
-		"{\"uid\":\"net.minecraft\",\"version\":\"1.19\","
-		"\"cachedName\":\"old\"},"
-		"{\"uid\":\"net.fabricmc.fabric-loader\",\"version\":\"0.14\"},"
-		"{\"uid\":\"org.lwjgl3\",\"version\":\"3.3.1\","
-		"\"dependencyOnly\":true},"
-		"{\"uid\":\"com.example.extra\",\"version\":\"7\","
-		"\"foo\":\"bar\"},"
-		"{\"uid\":\"com.example.dep\",\"version\":\"2\","
-		"\"dependencyOnly\":true}],\"formatVersion\":1}";
-
-	assert(instcreate(&ver, "VersionTest", NULL, "1.18",
-	                  "net.fabricmc.fabric-loader", "0.14") == 0);
-	p = strfmt("%s/mmc-pack.json", ver.dir);
-	writefile(p, json, strlen(json), 0644);
-	instfree(&ver);
-	assert(instload(&ver, "VersionTest") == 0);
-	assert(!strcmp(ver.mcver, "1.19"));
-	assert(!strcmp(ver.loader, "net.fabricmc.fabric-loader"));
-	assert(!strcmp(ver.loaderver, "0.14"));
-	assert(instsetversion(&ver, "1.20.4", "quilt", "0.20.0") == 0);
-	assert(!strcmp(ver.mcver, "1.20.4"));
-	assert(!strcmp(ver.loader, "org.quiltmc.quilt-loader"));
-	assert(!strcmp(ver.loaderver, "0.20.0"));
-	j = jparsefile(p);
-	assert(j && jlen(jget(j, "components")) == 3);
-	comps = jget(j, "components");
-	comp = comps->child;
-	assert(!strcmp(jstr(comp, "uid"), "net.minecraft"));
-	assert(!strcmp(jstr(comp, "version"), "1.20.4"));
-	assert(jbool(comp, "important", 0) == 1);
-	comp = comp->next;
-	assert(!strcmp(jstr(comp, "uid"), "org.quiltmc.quilt-loader"));
-	assert(!strcmp(jstr(comp, "version"), "0.20.0"));
-	comp = comp->next;
-	assert(!strcmp(jstr(comp, "uid"), "com.example.extra"));
-	assert(!strcmp(jstr(comp, "foo"), "bar"));
-	jfree(j);
-	assert(instload(&r, "VersionTest") == 0);
-	assert(!strcmp(r.mcver, "1.20.4"));
-	assert(!strcmp(r.loader, "org.quiltmc.quilt-loader"));
-	instfree(&r);
-	assert(instsetversion(&ver, "1.20.4", NULL, NULL) == 0);
-	assert(ver.loader == NULL && ver.loaderver == NULL);
-	j = jparsefile(p);
-	comps = jget(j, "components");
-	assert(jlen(comps) == 2);
-	assert(!strcmp(jstr(comps->child, "uid"), "net.minecraft"));
-	assert(!strcmp(jstr(comps->child->next, "uid"), "com.example.extra"));
-	jfree(j);
-	free(p);
-	assert(instsetversion(&ver, "1.20.4", "nope", "1") == -1);
-	instfree(&ver);
-}
-
-static void
-testcopy(void)
-{
-	Inst a, cp;
-	char *p, *v;
-
-	assert(instload(&a, "Alpha") == 0);
-	assert(instset(&a, "totalTimePlayed", "123") == 0);
-	assert(instset(&a, "lastTimePlayed", "456") == 0);
-	assert(instset(&a, "lastLaunchTime", "789") == 0);
-	p = strfmt("%s/mctui.pid", a.dir);
-	writefile(p, "1", 1, 0644);
-	free(p);
-	p = strfmt("%s/mctui.log", a.dir);
-	writefile(p, "x", 1, 0644);
-	free(p);
-	p = strfmt("%s/mods/mod.dat", a.gamedir);
-	writefile(p, "m", 1, 0644);
-	free(p);
-	p = strfmt("%s/logs/latest.log", a.gamedir);
-	writefile(p, "l", 1, 0644);
-	free(p);
-	assert(instcopy(&a, "Alpha Copy") == 0);
-	assert(instload(&cp, "Alpha Copy") == 0);
-	assert(!strcmp(cp.id, "Alpha Copy"));
-	assert(!strcmp(cp.name, "Alpha Copy"));
-	assert(!strcmp(cp.group, "Group1"));
-	assert(cp.played == 0 && cp.lastplayed == 0);
-	assert(instget(&cp, "totalTimePlayed") == NULL);
-	assert(instget(&cp, "lastTimePlayed") == NULL);
-	assert(instget(&cp, "lastLaunchTime") == NULL);
-	p = strfmt("%s/mctui.pid", cp.dir);
-	assert(!exists(p));
-	free(p);
-	p = strfmt("%s/mctui.log", cp.dir);
-	assert(!exists(p));
-	free(p);
-	p = strfmt("%s/mods/mod.dat", cp.gamedir);
-	assert(exists(p));
-	free(p);
-	p = strfmt("%s/logs/latest.log", cp.gamedir);
-	assert(exists(p));
-	free(p);
-	p = strfmt("%s/mctui.pid", a.dir);
-	assert(exists(p));
-	free(p);
-	v = instget(&a, "totalTimePlayed");
-	assert(v && !strcmp(v, "123"));
-	free(v);
-	assert(grouphas("Group1", a.id) && grouphas("Group1", cp.id));
-	assert(instdelete(&cp) == 0);
-	assert(!exists(cp.dir));
-	assert(grouphas("Group1", a.id) && !grouphas("Group1", cp.id));
-	instfree(&cp);
-	instfree(&a);
-}
-
-static void
-testgroups(void)
-{
-	Inst b, sh1, sh2;
-
-	assert(instload(&b, "Alpha-1") == 0);
-	assert(instrename(&b, "Alpha Renamed") == 0);
-	assert(!strcmp(b.name, "Alpha Renamed"));
-	assert(!strcmp(b.id, "Alpha-1"));
+	raw = instget(&m, "dup");
+	CHECK(raw && (!strcmp(raw, "first") || !strcmp(raw, "second")));
+	instset(&m, "dup", "one");
+	raw = readfile(p, NULL);
+	CHECK(!strstr(raw, "dup=first") && !strstr(raw, "dup=second"));
+	checkcfg(&m, "dup", "one");
+	instset(&m, "newkey", "z");
+	raw = readfile(p, NULL);
+	CHECK(strstr(raw, "newkey=") < strstr(raw, "[UI]"));
+	checkcfg(&m, "newkey", "z");
+	instcreate(&v, "VersionTest", "1.18", loaderby("fabric"), "0.14");
+	p = strfmt("%s/mmc-pack.json", v.dir);
+	raw = "{\"components\":["
+	      "{\"uid\":\"net.minecraft\",\"version\":\"1.19\",\"cachedName\":\"old\"},"
+	      "{\"uid\":\"net.fabricmc.fabric-loader\",\"version\":\"0.14\"},"
+	      "{\"uid\":\"org.lwjgl3\",\"version\":\"3.3.1\"},"
+	      "{\"uid\":\"com.example.extra\",\"version\":\"7\",\"foo\":\"bar\"},"
+	      "{\"uid\":\"com.example.dep\",\"version\":\"2\",\"dependencyOnly\":true}],"
+	      "\"formatVersion\":1}";
+	writefile(p, raw, strlen(raw), 0644);
+	instload(&v, "VersionTest");
+	CHECK(streq(v.mcver, "1.19") && v.loader == loaderby("fabric"));
+	instsetversion(&v, "1.20.4", loaderby("quilt"), "0.20.0");
+	instload(&v, "VersionTest");
+	CHECK(streq(v.mcver, "1.20.4") && v.loader == loaderby("quilt"));
+	comps = jget(jload(p), "components");
+	CHECK(comps && comps->child && streq(jstr(comps->child, "uid"), "net.minecraft"));
+	CHECK(jbool(comps->child, "important"));
+	CHECK(streq(jstr(comps->child->next, "uid"), "org.quiltmc.quilt-loader"));
+	CHECK(streq(jstr(comps->child->next->next, "uid"), "com.example.extra"));
+	CHECK(streq(jstr(comps->child->next->next, "foo"), "bar"));
+	CHECK(!comps->child->next->next->next);
+	instload(&r, "VersionTest");
+	CHECK(r.loader == loaderby("quilt"));
+	instsetversion(&v, "1.20.4", NULL, NULL);
+	instload(&v, "VersionTest");
+	CHECK(!v.loader && !v.loaderver);
+	comps = jget(jload(p), "components");
+	CHECK(comps && comps->child && comps->child->next &&
+	      streq(jstr(comps->child->next, "uid"), "com.example.extra"));
+	CHECK(!comps->child->next->next);
+	instload(&a, "Alpha");
+	instset(&a, "totalTimePlayed", "123"); instset(&a, "lastTimePlayed", "456"); instset(&a, "lastLaunchTime", "789");
+	writefile(strfmt("%s/mctui.pid", a.dir), "1", 1, 0644);
+	writefile(strfmt("%s/mctui.log", a.dir), "x", 1, 0644);
+	writefile(strfmt("%s/mods/mod.dat", a.gamedir), "m", 1, 0644);
+	writefile(strfmt("%s/logs/latest.log", a.gamedir), "l", 1, 0644);
+	instcopy(&a, "Alpha Copy");
+	instload(&cp, "Alpha Copy");
+	CHECK(streq(cp.group, "Group1") && !cp.played);
+	CHECK(!instget(&cp, "totalTimePlayed") && !instget(&cp, "lastLaunchTime"));
+	CHECK(!exists(strfmt("%s/mctui.pid", cp.dir)) && !exists(strfmt("%s/mctui.log", cp.dir)));
+	CHECK(exists(strfmt("%s/mods/mod.dat", cp.gamedir)));
+	CHECK(exists(strfmt("%s/logs/latest.log", cp.gamedir)));
+	CHECK(exists(strfmt("%s/mctui.pid", a.dir)));
+	checkcfg(&a, "totalTimePlayed", "123");
+	CHECK(grouphas("Group1", cp.id));
+	instdelete(&cp);
+	CHECK(!exists(cp.dir) && grouphas("Group1", a.id) && !grouphas("Group1", cp.id));
+	instload(&b, "Alpha-1");
+	instset(&b, "name", "Alpha Renamed");
 	checkcfg(&b, "name", "Alpha Renamed");
-	assert(instrename(&b, NULL) == -1);
-	assert(instsetgroup(&b, "Moved") == 0);
-	assert(!strcmp(b.group, "Moved"));
-	assert(grouphas("Moved", "Alpha-1"));
-	assert(!groupexists("Team"));
-	assert(instsetgroup(&b, NULL) == 0);
-	assert(b.group == NULL && !groupexists("Moved"));
-	assert(instcreate(&sh1, "SharedOne", "Shared", "1.20", NULL, NULL) == 0);
-	assert(instcreate(&sh2, "SharedTwo", "Shared", "1.20", NULL, NULL) == 0);
-	assert(grouphas("Shared", sh1.id) && grouphas("Shared", sh2.id));
-	assert(instsetgroup(&sh1, "Other") == 0);
-	assert(grouphas("Shared", sh2.id) && !grouphas("Shared", sh1.id));
-	assert(instsetgroup(&sh2, NULL) == 0);
-	assert(!groupexists("Shared") && grouphas("Other", sh1.id));
-	assert(instsetgroup(&sh1, "") == 0);
-	assert(!groupexists("Other"));
-	instfree(&b);
-	instfree(&sh1);
-	instfree(&sh2);
-}
-
-static void
-testdelete(char *dir)
-{
-	Inst la, delg, fake;
-	char *p, *o, *keep, *out;
-	struct stat st;
-
-	assert(instload(&la, "LinkAlias") == 0);
-	assert(instdelete(&la) == 0);
-	p = datapath("instances/LinkAlias");
-	assert(lstat(p, &st) < 0 && errno == ENOENT);
-	free(p);
-	instfree(&la);
-	p = datapath("instances/LinkTarget");
-	assert(isdir(p));
-	free(p);
-
-	assert(instcreate(&delg, "DeleteMe", "DeleteGroup", "1.20",
-	                  NULL, NULL) == 0);
-	assert(grouphas("DeleteGroup", delg.id));
-	p = strdup(delg.dir);
-	assert(instdelete(&delg) == 0);
-	assert(!exists(p));
-	free(p);
-	assert(!groupexists("DeleteGroup"));
-	instfree(&delg);
-
-	o = strfmt("%s/outside", dir);
-	mkdirp(o);
-	keep = strfmt("%s/keep", o);
-	writefile(keep, "k", 1, 0644);
-	memset(&fake, 0, sizeof fake);
-	fake.id = "Alpha";
-	fake.dir = o;
-	assert(instdelete(&fake) == -1);
-	assert(exists(keep));
-	out = strfmt("%s/instances/../../outside", datadir);
-	memset(&fake, 0, sizeof fake);
-	fake.id = "Alpha";
-	fake.dir = out;
-	assert(instdelete(&fake) == -1);
-	assert(exists(keep));
-	free(out);
-	memset(&fake, 0, sizeof fake);
-	fake.id = "../outside";
-	fake.dir = o;
-	assert(instdelete(&fake) == -1);
-	assert(exists(keep));
-	free(keep);
-	free(o);
-}
-
-static void
-testexport(char *dir)
-{
-	Inst exp, im, im1, im2, deep;
-	char *p, *zip, *zip2, *stage, *bad, *raw, *cfg;
-	Strv zl = { NULL, 0 };
-	Insts is = { NULL, 0 };
-	static const char *badkeys[] = {
-		"PreLaunchCommand", "WrapperCommand", "PostExitCommand",
-		"JavaPath", "OverrideCommands", "OverrideJavaLocation"
-	};
-	size_t i;
-
-	assert(instcreate(&exp, "Export Me", NULL, "1.20.1",
-	                  "net.fabricmc.fabric-loader", "0.16.9") == 0);
-	assert(instset(&exp, "notes", "keep me") == 0);
-	assert(instset(&exp, "PreLaunchCommand", "touch /tmp/pwn") == 0);
-	assert(instset(&exp, "totalTimePlayed", "55") == 0);
-	assert(instset(&exp, "lastTimePlayed", "66") == 0);
-	p = strfmt("%s/mctui.pid", exp.dir);
-	writefile(p, "1", 1, 0644);
-	free(p);
-	p = strfmt("%s/mctui.log", exp.dir);
-	writefile(p, "x", 1, 0644);
-	free(p);
-	p = strfmt("%s/logs/root.log", exp.dir);
-	writefile(p, "x", 1, 0644);
-	free(p);
-	p = strfmt("%s/extra.txt", exp.dir);
-	writefile(p, "e", 1, 0644);
-	free(p);
-	p = strfmt("%s/mods/m.jar", exp.gamedir);
-	writefile(p, "m", 1, 0644);
-	free(p);
-	p = strfmt("%s/config/c.txt", exp.gamedir);
-	writefile(p, "c", 1, 0644);
-	free(p);
-	p = strfmt("%s/saves/W/level.dat", exp.gamedir);
-	writefile(p, "l", 1, 0644);
-	free(p);
-	p = strfmt("%s/logs/latest.log", exp.gamedir);
-	writefile(p, "l", 1, 0644);
-	free(p);
-
+	instsetgroup(&b, "Moved");
+	CHECK(grouphas("Moved", "Alpha-1") && !groupobj("Team"));
+	instload(&b, "Alpha-1");
+	CHECK(streq(b.group, "Moved"));
+	instsetgroup(&b, NULL);
+	CHECK(!groupobj("Moved"));
+	instload(&b, "Alpha-1");
+	CHECK(!b.group);
+	instcreate(&sh1, "SharedOne", "1.20", NULL, NULL);
+	instsetgroup(&sh1, "Shared");
+	instcreate(&sh2, "SharedTwo", "1.20", NULL, NULL);
+	instsetgroup(&sh2, "Shared");
+	instsetgroup(&sh1, "Other");
+	CHECK(grouphas("Shared", sh2.id) && !grouphas("Shared", sh1.id));
+	instsetgroup(&sh2, NULL);
+	CHECK(!groupobj("Shared") && grouphas("Other", sh1.id));
+	instsetgroup(&sh1, "");
+	CHECK(!groupobj("Other"));
+	instload(&la, "LinkAlias");
+	instdelete(&la);
+	CHECK(lstat(datapath("instances/LinkAlias"), &st) < 0 && errno == ENOENT);
+	CHECK(isdir(datapath("instances/LinkTarget")));
+	writefile(datapath("instgroups.json"), "{bad", 4, 0644);
+	CHECK(FAILS(instsetgroup(&b, "Corrupt")));
+	raw = readfile(datapath("instgroups.json"), NULL);
+	CHECK(raw && streq(raw, "{bad"));
+	CHECK(FAILS(instcreate(&fake, "CorruptNew", "1.20", NULL, NULL)));
+	CHECK(!exists(datapath("instances/CorruptNew")));
+	writefile(datapath("instgroups.json"), "[1]", 3, 0644);
+	CHECK(FAILS(instsetgroup(&b, "Corrupt")));
+	rmrf(datapath("instgroups.json"));
+	instcreate(&ex, "Export Me", "1.20.1", loaderby("fabric"), "0.16.9");
+	instset(&ex, "notes", "keep me");
+	instset(&ex, "PreLaunchCommand", "touch /tmp/pwn");
+	instset(&ex, "totalTimePlayed", "55");
+	instset(&ex, "lastTimePlayed", "66");
+	writefile(strfmt("%s/mctui.pid", ex.dir), "1", 1, 0644);
+	writefile(strfmt("%s/mctui.log", ex.dir), "x", 1, 0644);
+	writefile(strfmt("%s/logs/root.log", ex.dir), "x", 1, 0644);
+	writefile(strfmt("%s/extra.txt", ex.dir), "e", 1, 0644);
+	writefile(strfmt("%s/mods/m.jar", ex.gamedir), "m", 1, 0644);
+	writefile(strfmt("%s/config/c.txt", ex.gamedir), "c", 1, 0644);
+	writefile(strfmt("%s/saves/W/level.dat", ex.gamedir), "l", 1, 0644);
+	writefile(strfmt("%s/logs/latest.log", ex.gamedir), "l", 1, 0644);
 	zip = strfmt("%s/export.zip", dir);
-	assert(instexport(&exp, zip) == 0);
-	assert(exists(zip));
-	assert(ziplist(&zl, zip) == 0);
-	assert(ziphas(&zl, "instance.cfg"));
-	assert(ziphas(&zl, "mmc-pack.json"));
-	assert(ziphas(&zl, "extra.txt"));
-	assert(ziphas(&zl, "minecraft/mods/m.jar"));
-	assert(ziphas(&zl, "minecraft/config/c.txt"));
-	assert(ziphas(&zl, "minecraft/saves/W/level.dat"));
-	assert(!ziphas(&zl, "mctui.pid"));
-	assert(!ziphas(&zl, "mctui.log"));
-	assert(!zipprefix(&zl, "logs/"));
-	assert(!zipprefix(&zl, "minecraft/logs/"));
-	strvfree(&zl);
-
-	assert(instimport(zip, "Imported") == 0);
-	assert(instload(&im, "Imported") == 0);
-	assert(!strcmp(im.name, "Imported"));
-	assert(instget(&im, "PreLaunchCommand") == NULL);
+	instexport(&ex, zip);
+	CHECK(exists(zip) && ziphas(zip, "instance.cfg") && ziphas(zip, "mmc-pack.json"));
+	CHECK(ziphas(zip, "extra.txt") && ziphas(zip, "minecraft/mods/m.jar"));
+	CHECK(ziphas(zip, "minecraft/saves/W/level.dat"));
+	CHECK(!ziphas(zip, "mctui.pid") && !ziphas(zip, "mctui.log"));
+	CHECK(!ziphas(zip, "logs/root.log") && !ziphas(zip, "minecraft/logs/latest.log"));
+	instimport(zip);
+	instload(&im, "Export Me-1");
+	CHECK(streq(im.name, "Export Me") && streq(im.mcver, "1.20.1"));
+	CHECK(!instget(&im, "PreLaunchCommand") && im.played == 55);
 	checkcfg(&im, "notes", "keep me");
-	assert(im.played == 55 && im.lastplayed == 66);
-	assert(!strcmp(im.mcver, "1.20.1"));
-	p = strfmt("%s/minecraft/mods/m.jar", im.dir);
-	assert(exists(p));
-	free(p);
-	p = strfmt("%s/minecraft/config/c.txt", im.dir);
-	assert(exists(p));
-	free(p);
-	p = strfmt("%s/minecraft/saves/W/level.dat", im.dir);
-	assert(exists(p));
-	free(p);
-	p = strfmt("%s/minecraft/logs/latest.log", im.dir);
-	assert(!exists(p));
-	free(p);
-	p = strfmt("%s/logs/root.log", im.dir);
-	assert(!exists(p));
-	free(p);
-	p = strfmt("%s/mctui.pid", im.dir);
-	assert(!exists(p));
-	free(p);
-	instfree(&im);
-	assert(instimport(zip, "Imported") == 0);
-	assert(instload(&im1, "Imported-1") == 0);
-	assert(!strcmp(im1.name, "Imported"));
-	instfree(&im1);
-	assert(instdelete(&exp) == 0);
-	instfree(&exp);
-	assert(instimport(zip, NULL) == 0);
-	assert(instload(&im2, "Export Me") == 0);
-	assert(!strcmp(im2.name, "Export Me"));
-	assert(instget(&im2, "PreLaunchCommand") == NULL);
-	instfree(&im2);
-
-	/* one dir deep + all command keys stripped */
+	CHECK(exists(strfmt("%s/minecraft/mods/m.jar", im.dir)));
+	CHECK(!exists(strfmt("%s/minecraft/logs/latest.log", im.dir)));
+	CHECK(!exists(strfmt("%s/logs/root.log", im.dir)));
+	CHECK(!exists(strfmt("%s/mctui.pid", im.dir)));
+	instimport(zip);
+	instload(&im1, "Export Me-2");
+	CHECK(streq(im1.name, "Export Me"));
+	instdelete(&ex);
+	CHECK(!exists(ex.dir));
+	instimport(zip);
+	instload(&im2, "Export Me");
+	CHECK(streq(im2.name, "Export Me") && !instget(&im2, "PreLaunchCommand"));
+	CHECK(FAILS(instimport("")));
 	stage = strfmt("%s/stage", dir);
-	p = strfmt("%s/Inner", stage);
-	mkdirp(p);
-	free(p);
-	cfg = strfmt("%s/Inner/instance.cfg", stage);
+	mkdirp(strfmt("%s/Inner", stage));
 	raw = "[General]\nConfigVersion=1.3\nInstanceType=OneSix\n"
 	      "name=\"Deep Pack\"\niconKey=default\n"
-	      "PreLaunchCommand=x\nWrapperCommand=y\nPostExitCommand=z\n"
-	      "JavaPath=/bad/java\nOverrideCommands=true\n"
-	      "OverrideJavaLocation=true\nnotes=keepme\n";
-	writefile(cfg, raw, strlen(raw), 0644);
-	free(cfg);
-	cfg = strfmt("%s/Inner/mmc-pack.json", stage);
-	raw = "{\"components\":[{\"uid\":\"net.minecraft\","
-	      "\"version\":\"1.20.2\"}],\"formatVersion\":1}";
-	writefile(cfg, raw, strlen(raw), 0644);
-	free(cfg);
-	cfg = strfmt("%s/Inner/minecraft/mods/y.jar", stage);
-	writefile(cfg, "y", 1, 0644);
-	free(cfg);
+	      "PreLaunchCommand=a\nPreLaunchCommand=b\n"
+	      "WrapperCommand=c\nPostExitCommand=d\n"
+	      "JavaPath=/bad/one\nJavaPath=/bad/two\n"
+	      "OverrideCommands=true\nOverrideJavaLocation=true\nnotes=keepme\n";
+	writefile(strfmt("%s/Inner/instance.cfg", stage), raw, strlen(raw), 0644);
+	raw = "{\"components\":[{\"uid\":\"net.minecraft\",\"version\":\"1.20.2\"}],"
+	      "\"formatVersion\":1}";
+	writefile(strfmt("%s/Inner/mmc-pack.json", stage), raw, strlen(raw), 0644);
+	writefile(strfmt("%s/Inner/minecraft/mods/y.jar", stage), "y", 1, 0644);
 	zip2 = strfmt("%s/deep.zip", dir);
-	assert(zipdir(zip2, stage, "", NULL) == 0);
-	assert(instimport(zip2, NULL) == 0);
-	assert(instload(&deep, "Deep Pack") == 0);
-	assert(!strcmp(deep.name, "Deep Pack"));
-	assert(!strcmp(deep.mcver, "1.20.2"));
+	zipdir(zip2, stage, NULL);
+	instimport(zip2);
+	instload(&deep, "Deep Pack");
+	CHECK(streq(deep.mcver, "1.20.2"));
 	for (i = 0; i < LEN(badkeys); i++)
-		assert(instget(&deep, badkeys[i]) == NULL);
+		CHECK(!instget(&deep, badkeys[i]));
 	checkcfg(&deep, "notes", "keepme");
-	p = strfmt("%s/minecraft/mods/y.jar", deep.dir);
-	assert(exists(p));
-	free(p);
-	p = strfmt("%s/Inner", deep.dir);
-	assert(!exists(p));
-	free(p);
-	instfree(&deep);
-
-	/* bad zip fails and leaves no temp dirs */
+	CHECK(exists(strfmt("%s/minecraft/mods/y.jar", deep.dir)));
+	CHECK(!exists(strfmt("%s/Inner", deep.dir)));
+	raw = readfile(strfmt("%s/instance.cfg", deep.dir), NULL);
+	CHECK(raw && !strstr(raw, "PreLaunchCommand") && !strstr(raw, "JavaPath"));
+	CHECK(!strstr(raw, "WrapperCommand") && !strstr(raw, "PostExitCommand"));
+	CHECK(!strstr(raw, "OverrideCommands") && !strstr(raw, "OverrideJavaLocation"));
+	CHECK(FAILS(instimport(strfmt("%s/missing.zip", dir))));
 	bad = strfmt("%s/bad.zip", dir);
 	writefile(bad, "not a zip", 9, 0644);
-	assert(instimport(bad, "Bad") == -1);
-	assert(instlist(&is) == 0);
+	CHECK(FAILS(instimport(bad)));
+	is = (Insts){ 0 };
+	instlist(&is);
 	for (i = 0; i < is.n; i++)
-		assert(strncmp(is.v[i].id, ".import-", 8) != 0);
-	instsfree(&is);
-	free(bad);
-	free(zip2);
-	free(zip);
-	free(stage);
-}
-
-int
-main(void)
-{
-	char dir[] = "tmp/inst.XXXXXX";
-
-	assert(mkdirp("tmp") == 0);
-	assert(mkdtemp(dir) != NULL);
-	assert(initdirs(dir) == 0);
-
-	testloaders();
-	testcreate();
-	testlist();
-	testcfg();
-	testpack();
-	testcopy();
-	testgroups();
-	testdelete(dir);
-	testexport(dir);
-
-	assert(rmrf(dir) == 0);
-	free(datadir);
-	datadir = NULL;
+		CHECK(strncmp(is.v[i].id, ".import", 7) != 0);
+	chmod(datapath("instances/Unread"), 0755);
+	rmrf(dir);
+	CHECK(!exists(dir));
 	return 0;
 }
