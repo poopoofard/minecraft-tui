@@ -55,7 +55,7 @@ void strvsplit(Strv *sv, const char *s); /* append shell-like words of s; handle
 int exists(const char *path);
 int isdir(const char *path);
 char *abspath(const char *path); /* without symlinks; it must exist */
-void mkdirp(const char *path); /* mkdir -p */
+void mkdirs(const char *path); /* mkdir -p */
 void mkparent(const char *path); /* mkdir -p on dirname of path */
 char *readfile(const char *path, size_t *len); /* NUL-terminated, NULL if there is no such file; len may be NULL */
 void writefile(const char *path, const void *buf, size_t len, mode_t mode); /* atomic; creates parents */
@@ -284,7 +284,7 @@ typedef struct {
 } Javas;
 
 Java javaprobe(const char *path);
-/* all in datadir/java, /usr/lib/jvm, ~/.jdks, ~/.sdkman, $JAVA_HOME and $PATH */
+/* all in datadir/java, /usr/lib/jvm, /usr/jdk/instances, ~/.jdks, ~/.sdkman, $JAVA_HOME and $PATH */
 void javalist(Javas *js);
 /* one for the first of the majors (JSON array) there is one for. Failing that, and
  * if autojava (config.h) is set, a runtime downloaded by javainstall(). */

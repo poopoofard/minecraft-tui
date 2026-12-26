@@ -50,7 +50,7 @@ testfiles(const char *dir)
 	buf = readfile(f, &n);
 	CHECK(buf && n == 3 && !strcmp(buf, "abc"));
 	CHECK(!readfile(strfmt("%s/missing", dir), NULL) && FAILS(readfile(dir, NULL)) && *errstr);
-	CHECK(FAILS(mkdirp(f)));
+	CHECK(FAILS(mkdirs(f)));
 	CHECK(!strcmp(hash("SHA1", "abc", 3), "a9993e364706816aba3e25717850c26c9cd0d89d"));
 	CHECK(!strcmp(hash("MD5", "abc", 3), "900150983cd24fb0d6963f7d28e17f72"));
 	CHECK(symlink("/nope", strfmt("%s/a/link", dir)) == 0 && symlink(dir, strfmt("%s/a/up", dir)) == 0);
@@ -61,7 +61,7 @@ testfiles(const char *dir)
 	rmrf(z);
 	CHECK(exists(f) && !exists(z));
 	rmrf(strfmt("%s/no/such", dir));
-	mkdirp(strfmt("%s/B//c/", dir));
+	mkdirs(strfmt("%s/B//c/", dir));
 	listdir(&v, dir);
 	CHECK(v.n == 2 && !strcmp(v.v[1], "B") && !v.v[2]);
 	initdirs(strfmt("%s/./data/", dir));
@@ -71,7 +71,7 @@ int
 main(void)
 {
 	char tmpl[] = "tmp/util.XXXXXX", *dir;
-	mkdirp("tmp");
+	mkdirs("tmp");
 	CHECK((dir = mkdtemp(tmpl)) && (dir = abspath(dir)));
 	setenv("HOME", dir, 1); setenv("XDG_DATA_HOME", dir, 1); setenv("MCTUI_DIR", dir, 1);
 	testmem(); teststr(); testfiles(dir);

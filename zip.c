@@ -84,7 +84,7 @@ unzip(const char *archive, const char *dst, const char *prefix, const char *cons
 	const char *name, *link;
 	void *mark;
 
-	mkdirp(dst);
+	mkdirs(dst);
 	dst = abspath(dst);
 	openread(archive);
 	archive_write_free(wr);

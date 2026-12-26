@@ -1,10 +1,13 @@
 /* See LICENSE file for copyright and license details. */
-#define _GNU_SOURCE /* strverscmp */
+#include <ctype.h>
 #include <stdlib.h>
 #include "mctui.h"
 #include "config.h"
 
-#if defined(__aarch64__)
+#if defined(__sun) /* nobody has natives for it, but those of linux are of no use */
+#define OS "solaris-x86_64"
+#define LEGACYOS "solaris"
+#elif defined(__aarch64__)
 #define OS "linux-arm64"
 #define LEGACYOS "" /* plain "linux" means x86 */
 #else
@@ -195,6 +198,28 @@ addone(Profile *p, const Inst *in, Strv *list, const Json *lib)
 	return addfile(p, list, &f);
 }
 
+/* like strcmp(), but numbers in the versions are compared by value */
+static int
+vercmp(const char *a, const char *b)
+{
+	char *enda, *endb;
+	long x, y;
+
+	while (*a && *b) {
+		if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+			x = strtol(a, &enda, 10);
+			y = strtol(b, &endb, 10);
+			if (x != y)
+				return x < y ? -1 : 1;
+			a = enda;
+			b = endb;
+		} else if (*a++ != *b++) {
+			return (unsigned char)a[-1] - (unsigned char)b[-1];
+		}
+	}
+	return (unsigned char)*a - (unsigned char)*b;
+}
+
 /* of the same library the newest version is used */
 static void
 addlib(Libs *ls, const Inst *in, const Json *lib)
@@ -222,7 +247,7 @@ addlib(Libs *ls, const Inst *in, const Json *lib)
 		;
 	if (i == ls->n)
 		PUSH(ls, new);
-	else if (strverscmp(new.ver, ls->v[i].ver) > 0)
+	else if (vercmp(new.ver, ls->v[i].ver) > 0)
 		ls->v[i] = new;
 }
 

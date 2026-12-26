@@ -12,8 +12,16 @@ INCS = `$(PKG_CONFIG) --cflags $(PKGS)`
 LIBS = `$(PKG_CONFIG) --libs $(PKGS)`
 
 # flags
-CPPFLAGS = -D_DEFAULT_SOURCE -U_XOPEN_SOURCE -D_XOPEN_SOURCE=700 -D_FILE_OFFSET_BITS=64 -DVERSION=\"$(VERSION)\"
+CPPFLAGS = -D_DEFAULT_SOURCE -D__EXTENSIONS__ -U_XOPEN_SOURCE -D_XOPEN_SOURCE=700 -D_FILE_OFFSET_BITS=64 -DVERSION=\"$(VERSION)\"
 CFLAGS = -std=c99 -pedantic -Wall -Wextra -Wno-unused-parameter -Os $(INCS) $(CPPFLAGS)
 LDFLAGS = $(LIBS)
 
 CC = cc
+
+# OpenIndiana, uncomment
+#CC = gcc -m64
+# with the openssl that libcurl uses
+#PKG_CONFIG = PKG_CONFIG_PATH=/usr/openssl/3/lib/amd64/pkgconfig:/usr/lib/amd64/pkgconfig pkg-config
+#PKGS = libcurl libarchive libcrypto
+#INCS = -I/usr/include/ncurses `$(PKG_CONFIG) --cflags $(PKGS)`
+#LIBS = -lncursesw -lsocket `$(PKG_CONFIG) --libs $(PKGS)`

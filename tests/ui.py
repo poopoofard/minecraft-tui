@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PTY-driven screen tests for ui.c using a small C driver."""
-import fcntl, os, pty, select, shutil, struct, subprocess, tempfile, termios, time, unicodedata
+import fcntl, os, pty, select, shutil, signal, struct, subprocess, tempfile, termios, time, unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DRIVER = r'''
@@ -71,15 +71,18 @@ int main(int argc, char **argv) {
 '''
 
 
+def cc(exe, srcs, flags=""):
+    """compile the way config.mk says"""
+    subprocess.run(["make", "-f", "-", "VERSION=0.2"], cwd=ROOT, check=True, text=True, input="include config.mk\n"
+                   f"{exe}:\n\t$(CC) $(CFLAGS) {flags} -I. -o {exe} {' '.join(srcs)} $(LDFLAGS)\n")
+
+
 def build(tmp):
     src = os.path.join(tmp, "demo.c")
     exe = os.path.join(tmp, "demo")
     with open(src, "w") as f:
         f.write(DRIVER)
-    libs = subprocess.check_output(["pkg-config", "--libs", "ncursesw", "libcrypto"], text=True).split()
-    cmd = ["cc", "-std=c99", "-D_DEFAULT_SOURCE", "-D_XOPEN_SOURCE=700", '-DVERSION="0.2"',
-           "-I", ROOT, "-o", exe, src, os.path.join(ROOT, "ui.c"), os.path.join(ROOT, "util.c")] + libs
-    subprocess.run(cmd, check=True)
+    cc(exe, [src, "ui.c", "util.c"])
     return exe
 
 
@@ -212,7 +215,7 @@ class Session:
 
     def resize(self, cols, rows):
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-        self.sc.resize(cols, rows); os.kill(self.pid, 28); self.drain(0.3)
+        self.sc.resize(cols, rows); os.kill(self.pid, signal.SIGWINCH); self.drain(0.3)
 
     def drain(self, t=0.15):
         end = time.time() + t

@@ -6,16 +6,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("ui_helper", os.path.join(ROOT, "tests", "ui.py"))
 ui = importlib.util.module_from_spec(spec); spec.loader.exec_module(ui)
 Screen = ui.Screen
+LINUX = sys.platform == "linux"
 
 
 def build(tmp):
-    libs = subprocess.check_output(["pkg-config", "--libs", "ncursesw", "libcurl", "libarchive", "libcrypto"], text=True).split()
     exe = os.path.join(tmp, "minecraft-tui")
-    srcs = sorted(f for f in os.listdir(ROOT) if f.endswith(".c"))
-    cmd = ["cc", "-std=c99", "-pedantic", "-Wall", "-Wextra", "-Wno-unused-parameter", "-D_DEFAULT_SOURCE",
-           "-D_XOPEN_SOURCE=700", "-I", ROOT, "-g", "-fsanitize=address,undefined", '-DVERSION="0.2"', "-o", exe]
-    cmd += [os.path.join(ROOT, f) for f in srcs] + libs
-    subprocess.run(cmd, check=True)
+    ui.cc(exe, sorted(f for f in os.listdir(ROOT) if f.endswith(".c")),
+          "-g -fsanitize=address,undefined" if LINUX else "-g")
     return exe
 
 
@@ -88,7 +85,7 @@ class P:
 
     def resize(self, cols, rows):
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-        self.sc.resize(cols, rows); os.kill(self.pid, 28); self.drain(0.25)
+        self.sc.resize(cols, rows); os.kill(self.pid, signal.SIGWINCH); self.drain(0.25)
 
     def exited(self, t=3.0):
         end = time.time() + t
@@ -348,11 +345,14 @@ def java_screen(root, exe):
             p.send("/extjdk\r", 0.2); p.send("d"); p.ok(lambda q: "only what was installed from here" in q.text()); assert os.path.isdir(ext)
             p.send("i"); p.ok(lambda q: "Java version:" in q.sc.lines()[-1]); p.send("\x1b"); p.ok(lambda q: q.sc.lines()[0].startswith("Java"))
             p.send("i"); p.ok(lambda q: "Java version:" in q.sc.lines()[-1]); p.send("\n", 0.3)
-            p.ok(lambda q: "installed" in q.text() or os.path.isdir(data + "/java/jdktest21"), 15)
-            p.ok(lambda q: os.path.isdir(data + "/java/jdktest21") and os.access(data + "/java/jdktest21/bin/java", os.X_OK))
-            p.ok(lambda q: "installed" in q.text())
-            p.send("/jdktest21\r", 0.2); p.send("d"); p.ok(lambda q: "Delete" in q.text() and "jdktest21" in q.text() and "[y/N]" in q.text())
-            p.send("y"); p.ok(lambda q: not os.path.exists(data + "/java/jdktest21"))
+            if LINUX:
+                p.ok(lambda q: "installed" in q.text() or os.path.isdir(data + "/java/jdktest21"), 15)
+                p.ok(lambda q: os.path.isdir(data + "/java/jdktest21") and os.access(data + "/java/jdktest21/bin/java", os.X_OK))
+                p.ok(lambda q: "installed" in q.text())
+                p.send("/jdktest21\r", 0.2); p.send("d"); p.ok(lambda q: "Delete" in q.text() and "jdktest21" in q.text() and "[y/N]" in q.text())
+                p.send("y"); p.ok(lambda q: not os.path.exists(data + "/java/jdktest21"))
+            else: # there are no runtimes to download
+                p.ok(lambda q: "no Java 21 runtime" in q.text()); assert not os.path.exists(data + "/java/jdktest21")
             p.send("q"); p.ok(lambda q: "minecraft-tui" in q.sc.lines()[0])
         finally: p.close()
     finally:

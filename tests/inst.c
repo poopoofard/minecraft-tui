@@ -60,7 +60,7 @@ main(void)
 	struct stat st;
 	size_t i;
 	int bi;
-	mkdirp("tmp");
+	mkdirs("tmp");
 	CHECK(mkdtemp(dir));
 	setenv("HOME", dir, 1); setenv("XDG_DATA_HOME", dir, 1); setenv("MCTUI_DIR", dir, 1);
 	initdirs(dir);
@@ -95,17 +95,17 @@ main(void)
 	instcreate(&bob, "Bob", "1.20", NULL, NULL); instcreate(&lt, "LinkTarget", "1.20", NULL, NULL);
 	CHECK(symlink(lt.dir, datapath("instances/LinkAlias")) == 0);
 	raw = "name=Old Name\ntotalTimePlayed=42\nlastTimePlayed=43\n";
-	mkdirp(datapath("instances/Old")); writefile(datapath("instances/Old/instance.cfg"), raw, strlen(raw), 0644);
+	mkdirs(datapath("instances/Old")); writefile(datapath("instances/Old/instance.cfg"), raw, strlen(raw), 0644);
 	raw = "[General]\nname=Legacy\n";
-	mkdirp(datapath("instances/Legacy/.minecraft")); writefile(datapath("instances/Legacy/instance.cfg"), raw, strlen(raw), 0644);
+	mkdirs(datapath("instances/Legacy/.minecraft")); writefile(datapath("instances/Legacy/instance.cfg"), raw, strlen(raw), 0644);
 	raw = "[General]\nname=Hidden\n";
-	mkdirp(datapath("instances/.hidden")); writefile(datapath("instances/.hidden/instance.cfg"), raw, strlen(raw), 0644);
-	mkdirp(datapath("instances/nocfg"));
+	mkdirs(datapath("instances/.hidden")); writefile(datapath("instances/.hidden/instance.cfg"), raw, strlen(raw), 0644);
+	mkdirs(datapath("instances/nocfg"));
 	writefile(datapath("instances/afile"), "x", 1, 0644);
 	raw = "name=Broken\ntotalTimePlayed=75\nlastTimePlayed=123456\n";
-	mkdirp(datapath("instances/Broken")); writefile(datapath("instances/Broken/instance.cfg"), raw, strlen(raw), 0644);
+	mkdirs(datapath("instances/Broken")); writefile(datapath("instances/Broken/instance.cfg"), raw, strlen(raw), 0644);
 	writefile(datapath("instances/Broken/mmc-pack.json"), "{bad", 4, 0644);
-	mkdirp(datapath("instances/Unread")); writefile(datapath("instances/Unread/instance.cfg"), raw, strlen(raw), 0644);
+	mkdirs(datapath("instances/Unread")); writefile(datapath("instances/Unread/instance.cfg"), raw, strlen(raw), 0644);
 	chmod(datapath("instances/Unread"), 0);
 	instlist(&is);
 	CHECK(is.n == 12);
@@ -156,7 +156,7 @@ main(void)
 	checkcfg(&c, "nl", "a\nb\tc\\d\"e");
 	instset(&c, "t", "true");
 	CHECK(insttrue(&c, "t") && !insttrue(&c, "missing"));
-	mkdirp(datapath("instances/parse"));
+	mkdirs(datapath("instances/parse"));
 	p = datapath("instances/parse/instance.cfg");
 	raw = "[General]\nConfigVersion=1.3\nInstanceType=OneSix\n"
 	      "name=\"A\\x0042C\"\nv=\"caf\\x00e9\"\nsemi=\"a;b\"\n"
@@ -305,7 +305,7 @@ main(void)
 	CHECK(streq(im2.name, "Export Me") && !instget(&im2, "PreLaunchCommand"));
 	CHECK(FAILS(instimport("")));
 	stage = strfmt("%s/stage", dir);
-	mkdirp(strfmt("%s/Inner", stage));
+	mkdirs(strfmt("%s/Inner", stage));
 	raw = "[General]\nConfigVersion=1.3\nInstanceType=OneSix\n"
 	      "name=\"Deep Pack\"\niconKey=default\n"
 	      "PreLaunchCommand=a\nPreLaunchCommand=b\n"

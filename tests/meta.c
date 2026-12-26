@@ -78,8 +78,9 @@ main_test(void)
 	"\":\"u\"}}},{\"name\":\"r:dr:1.0\",\"rules\":[{\"action\":\"allow\"}],\"downloads\":{\"artifact\":"
 	"{\"url\":\"u\"}}},{\"name\":\"r:dr:2.0\",\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"osx\""
 	"}}],\"downloads\":{\"artifact\":{\"url\":\"u2\"}}},{\"name\":\"n:np:1.0\",\"natives\":{\"linux\":"
-	"\"natives-linux-${arch}\"},\"downloads\":{\"artifact\":{\"url\":\"un\"},\"classifiers\":{\"natives"
-	"-linux-64\":{\"url\":\"un2\"}}}},{\"name\":\"p:px:1.0\",\"downloads\":{\"artifact\":{\"url\":\"up"
+	"\"natives-linux-${arch}\",\"solaris-x86_64\":\"natives-solaris-${arch}\"},\"downloads\":{\"artifact\":"
+	"{\"url\":\"un\"},\"classifiers\":{\"natives-linux-64\":{\"url\":\"un2\"},\"natives-solaris-64\":"
+	"{\"url\":\"un3\"}}}},{\"name\":\"p:px:1.0\",\"downloads\":{\"artifact\":{\"url\":\"up"
 	"\",\"path\":\"custom/place/px.jar\"}}}]}");
 	cache("org.lwjgl3", "3.4.0", "{\"order\":-1,\"libraries\":[{\"name\":\"e:wrong:3.4.0\",\"downloads\""
 	":{\"artifact\":{\"url\":\"w\"}}}]}");
@@ -140,19 +141,31 @@ main_test(void)
 	CHECK(strvhas(&p.classpath, s));
 	CHECK(haslib(&p, "t/b/1.0/b-1.0-x.jar", "ux") && haslib(&p, "t/b/1.0/b-1.0-y.jar", "uy"));
 	CHECK(haslib(&p, "r/ok/1.0/ok-1.0.jar", "u"));
-	CHECK(!haslib(&p, "r/dd/1.0/dd-1.0.jar", NULL) && !haslib(&p, "r/ld/1.0/ld-1.0.jar", NULL));
+	CHECK(!haslib(&p, "r/dd/1.0/dd-1.0.jar", NULL));
+#if defined(__sun)
+	/* meta.c matches rules against solaris-x86_64/solaris, not linux */
+	CHECK(haslib(&p, "r/ld/1.0/ld-1.0.jar", "u"));
+	CHECK(!haslib(&p, "r/x/1.0/x-1.0.jar", NULL) && !haslib(&p, "r/arm/1.0/arm-1.0.jar", NULL));
+#else
+	CHECK(!haslib(&p, "r/ld/1.0/ld-1.0.jar", NULL));
 #if defined(__x86_64__) || defined(__amd64__)
 	CHECK(haslib(&p, "r/x/1.0/x-1.0.jar", "u") && !haslib(&p, "r/arm/1.0/arm-1.0.jar", NULL));
 #elif defined(__aarch64__) || defined(__arm64__)
 	CHECK(haslib(&p, "r/arm/1.0/arm-1.0.jar", "u") && !haslib(&p, "r/x/1.0/x-1.0.jar", NULL));
+#endif
 #endif
 	CHECK(haslib(&p, "r/dr/1.0/dr-1.0.jar", "u") && !haslib(&p, "r/dr/2.0/dr-2.0.jar", NULL));
 	CHECK(haslib(&p, "n/np/1.0/np-1.0.jar", "un"));
 	/* artifact.path is ignored, the path is derived from the coordinates */
 	CHECK(haslib(&p, "p/px/1.0/px-1.0.jar", "up") &&
 	    !strvhas(&p.classpath, datapath("libraries/custom/place/px.jar")));
+#if defined(__sun)
+	s = datapath("libraries/n/np/1.0/np-1.0-natives-solaris-64.jar");
+	CHECK(strvhas(&p.natives, s) && dlfind(&p.dls, s) && !strcmp(dlfind(&p.dls, s)->url, "un3"));
+#else
 	s = datapath("libraries/n/np/1.0/np-1.0-natives-linux-64.jar");
 	CHECK(strvhas(&p.natives, s) && dlfind(&p.dls, s));
+#endif
 	CHECK(haslib(&p, "e/core/3.3.1/core-3.3.1.jar", "u3") &&
 	    !haslib(&p, "e/wrong/3.4.0/wrong-3.4.0.jar", NULL));
 	CHECK(haslib(&p, "e/l2/2.9.4/l2-2.9.4.jar", "u2") && !haslib(&p, "e/w2/9.9.9/w2-9.9.9.jar", NULL));
@@ -281,7 +294,7 @@ main(void)
 {
 	char tmpl[] = "./tmp/meta-XXXXXX";
 	char *dir;
-	mkdirp("./tmp");
+	mkdirs("./tmp");
 	CHECK((dir = mkdtemp(tmpl)));
 	setenv("HOME", dir, 1);
 	setenv("XDG_DATA_HOME", dir, 1);

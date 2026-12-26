@@ -27,7 +27,9 @@ javaprobe(const char *path)
 void
 javalist(Javas *js)
 {
-	static const char *const dirs[] = { "/usr/lib/jvm/*", "%s/.jdks/*", "%s/.sdkman/candidates/java/*" };
+	static const char *const dirs[] = {
+		"/usr/lib/jvm/*", "/usr/jdk/instances/*", "%s/.jdks/*", "%s/.sdkman/candidates/java/*"
+	};
 	const char *home = getenv("HOME"), *path = getenv("PATH"), *dir, *real;
 	char *s = xstrdup(path ? path : "");
 	Strv cand = { 0 }, seen = { 0 };
@@ -91,13 +93,13 @@ javainstall(int major)
 	Dls d = { 0 };
 
 	uname(&u);
-	os = !strcmp(u.machine, "aarch64") ? "linux-arm64" : "linux-x64";
+	os = strcmp(u.sysname, "Linux") ? "" : !strcmp(u.machine, "aarch64") ? "linux-arm64" : "linux-x64";
 	jforeach(rt, jget(fetch(strfmt("%s/net.adoptium.java/java%d.json", metaurl, major),
 	                        datapath("meta/net.adoptium.java/java%d.json", major), 86400), "runtimes"))
 		if (streq(jstr(rt, "runtimeOS"), os) && jstr(rt, "url") && safename(jstr(rt, "name")))
 			break;
 	if (!rt)
-		err("no Java %d runtime for %s", major, u.machine);
+		err("no Java %d runtime for %s %s, install one yourself", major, u.sysname, u.machine);
 	dir = datapath("java/%s", jstr(rt, "name"));
 	rmrf(tmp);
 	unlink(file);

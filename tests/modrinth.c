@@ -90,7 +90,7 @@ static void testinstall(const Inst *in) {
     char *d = strfmt("%s/mods/sample2.jar.disabled", in->gamedir);
     const char *r;
 
-    mkdirp(strfmt("%s/mods", in->gamedir));
+    mkdirs(strfmt("%s/mods", in->gamedir));
     mkfile(p, "old");
     r = mrinstall(in, CMODS, ver("proj1", "v1", "sample.jar", "https://cdn.example/sample.jar"));
     CHECK(streq(r, "sample.jar"));
@@ -146,10 +146,10 @@ int main(void) {
             { "mods/evil.jar", okdl, "00", "1" },
             { "mods/evil.jar", okdl, badhex, "1" }, { "mods/evil.jar", okdl, "", "1" },
         };
-        mkdirp("tmp"); atexit(cleanup);
+        mkdirs("tmp"); atexit(cleanup);
         CHECK(tmpbase = base = mkdtemp(tpl));
         data = strfmt("%s/data", base);
-        mkdirp(data);
+        mkdirs(data);
         initdirs(data);
         for (i = 0; i < LEN(badf); i++) {
             idx = strfmt("{\"formatVersion\":1,\"game\":\"minecraft\",\"name\":\"Bad\","

@@ -255,7 +255,7 @@ abspath(const char *path)
 }
 
 void
-mkdirp(const char *path)
+mkdirs(const char *path)
 {
 	if (isdir(path))
 		return;
@@ -267,7 +267,7 @@ mkdirp(const char *path)
 void
 mkparent(const char *path)
 {
-	mkdirp(dirname(xstrdup(path)));
+	mkdirs(dirname(xstrdup(path)));
 }
 
 static char *
@@ -466,6 +466,6 @@ initdirs(const char *dir)
 			dir = strfmt("%s%s", e, env[i][1]);
 	if (!dir)
 		err("cannot determine data directory");
-	mkdirp(dir);
+	mkdirs(dir);
 	datadir = abspath(dir);
 }

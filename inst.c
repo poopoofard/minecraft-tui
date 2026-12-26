@@ -282,7 +282,7 @@ instcreate(Inst *in, const char *name, const char *mcver, const Loader *loader, 
 
 	loadgroups(); /* an error in that file should not come halfway */
 	*in = (Inst){ .dir = datapath("instances/%s", id) };
-	mkdirp(strfmt("%s/minecraft", in->dir));
+	mkdirs(strfmt("%s/minecraft", in->dir));
 	instsetversion(in, mcver, loader, loaderver);
 	instset(in, "ConfigVersion", "1.3");
 	instset(in, "InstanceType", "OneSix");

@@ -356,7 +356,7 @@ instscreen(void *id)
 		list = (List){ 0 };
 	} else if (k == 'o') {
 		if (tab < CLAST)
-			mkdirp(contentpath(&in, tab, ""));
+			mkdirs(contentpath(&in, tab, ""));
 		openpath(tab < CLAST ? contentpath(&in, tab, "") : in.dir);
 	} else if (tab == CLAST) {
 		if (k == '\n')

@@ -272,7 +272,7 @@ int main(void)
 	root = mkdtemp(tmpl);
 	CHECK(root && getcwd(cwd, sizeof cwd));
 	ddir = strfmt("%s/%s/data dir", cwd, root);
-	mkdirp(ddir);
+	mkdirs(ddir);
 	setenv("HOME", ddir, 1); setenv("XDG_DATA_HOME", ddir, 1); setenv("MCTUI_DIR", ddir, 1);
 	initdirs(ddir);
 	instcreate(&in, "My Test Instance", "1.20.1", NULL, NULL);

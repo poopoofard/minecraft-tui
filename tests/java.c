@@ -91,14 +91,14 @@ main(void)
 	pid_t pid;
 	int lfd, one = 1, port;
 	size_t i, len, count;
-	mkdirp("./tmp");
+	mkdirs("./tmp");
 	CHECK((dir = mkdtemp(tmpl)) && (root = realpath(dir, NULL)));
 	tdir = root; atexit(cleanup);
 	setenv("HOME", strfmt("%s/home", root), 1);
 	setenv("XDG_DATA_HOME", strfmt("%s/xdg", root), 1);
 	setenv("MCTUI_DIR", strfmt("%s/mctui", root), 1);
 	initdirs(strfmt("%s/data", root));
-	mkdirp(strfmt("%s/bin", dir = strfmt("%s/jdk17", root)));
+	mkdirs(strfmt("%s/bin", dir = strfmt("%s/jdk17", root)));
 	put(p = strfmt("%s/bin/java", dir), "#!/bin/sh\n");
 	put(strfmt("%s/release", dir), "IMPLEMENTOR=\"T\"\nJAVA_VERSION=\"17.0.9\"\n");
 	j = javaprobe(p);
@@ -116,8 +116,8 @@ main(void)
 		CHECK(chmod(p, 0755) == 0);
 		put(strfmt("%s/release", dir), strfmt("JAVA_VERSION=\"%d.0.1\"\n", i ? 21 : 17));
 	}
-	mkdirp(strfmt("%s/home", root));
-	mkdirp(strfmt("%s/path", root));
+	mkdirs(strfmt("%s/home", root));
+	mkdirs(strfmt("%s/path", root));
 	CHECK(symlink(datapath("java/testjre17/bin/java"), strfmt("%s/path/java", root)) == 0);
 	CHECK(setenv("PATH", strfmt("%s/path", root), 1) == 0 && unsetenv("JAVA_HOME") == 0);
 	javalist(&js);
@@ -129,7 +129,7 @@ main(void)
 	j = javafind(jparse("[21, 17]"));
 	CHECK(streq(j.path, datapath("java/testjre21/bin/java")));
 	CHECK(setenv("PATH", "/usr/bin:/bin", 1) == 0);
-	mkdirp(strfmt("%s/www", root));
+	mkdirs(strfmt("%s/www", root));
 	www = strfmt("%s/www", root);
 	CHECK((lfd = socket(AF_INET, SOCK_STREAM, 0)) >= 0 &&
 	       setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) == 0);
@@ -146,16 +146,24 @@ main(void)
 	CHECK(pid >= 0);
 	close(lfd); srv = pid;
 	snprintf(base, sizeof base, "http://127.0.0.1:%d", port);
-	mkdirp(strfmt("%s/src17/rt17/bin", root));
+	mkdirs(strfmt("%s/src17/rt17/bin", root));
 	put(strfmt("%s/src17/rt17/bin/java", root), "fakejava");
 	CHECK(chmod(strfmt("%s/src17/rt17/bin/java", root), 0755) == 0);
-	mkdirp(strfmt("%s/src17/rt17/lib", root));
+	mkdirs(strfmt("%s/src17/rt17/lib", root));
 	CHECK(symlink("../bin/java", strfmt("%s/src17/rt17/lib/link", root)) == 0);
 	fs = strfmt("%s/test17.zip", www);
 	zipdir(fs, strfmt("%s/src17", root), NULL);
 	buf = readfile(fs, &len);
 	url = strfmt("%s/test17.zip", base);
 	metainfo(17, "adoptium17", "archive", url, sha1s(buf, len));
+#if defined(__sun)
+	/* java.c refuses to install Linux runtimes on other systems */
+	(void)prev; (void)st; (void)mkzip;
+	CHECK(installfails(17) && strstr(errstr, "no Java 17 runtime") &&
+	      strstr(errstr, "install one yourself"));
+	CHECK(!exists(datapath("java/adoptium17")) && !exists(datapath("java/.download")) &&
+	      !exists(datapath("java/.new")));
+#else
 	p = javainstall(17);
 	CHECK(streq(p, datapath("java/adoptium17/bin/java")));
 	CHECK(streq(readfile(p, NULL), "fakejava") && stat(p, &st) == 0 && (st.st_mode & 0111));
@@ -175,7 +183,7 @@ main(void)
 	put(datapath("java/testbad11/keep"), "keep");
 	CHECK(installfails(11) && strstr(errstr, "unsafe path"));
 	CHECK(exists(datapath("java/testbad11/keep")) && !exists(datapath("java/.testbad11")));
-	mkdirp(strfmt("%s/badsrc/rt/bin", root));
+	mkdirs(strfmt("%s/badsrc/rt/bin", root));
 	CHECK(symlink("../../escape", strfmt("%s/badsrc/rt/bin/link", root)) == 0);
 	fs = strfmt("%s/badlink.zip", www);
 	zipdir(fs, strfmt("%s/badsrc", root), NULL);
@@ -183,7 +191,7 @@ main(void)
 	metainfo(12, "testbad12", "archive", strfmt("%s/badlink.zip", base), sha1s(buf, len));
 	CHECK(installfails(12) && strstr(errstr, "unsafe link"));
 	CHECK(!exists(datapath("java/testbad12")) && !exists(datapath("java/.testbad12")));
-	mkdirp(strfmt("%s/zsrc/jre/bin", root));
+	mkdirs(strfmt("%s/zsrc/jre/bin", root));
 	put(strfmt("%s/zsrc/jre/bin/java", root), "arcjava");
 	CHECK(chmod(strfmt("%s/zsrc/jre/bin/java", root), 0755) == 0);
 	fs = strfmt("%s/testarc.zip", www);
@@ -195,6 +203,7 @@ main(void)
 	CHECK(streq(readfile(p, NULL), "arcjava") && !exists(datapath("java/.testarc16.archive")));
 	CHECK(!exists(datapath("java/.download")) && !exists(datapath("java/.new")));
 	CHECK(stat(p, &st) == 0 && (st.st_mode & 0111));
+#endif
 	CHECK(kill(pid, SIGTERM) == 0 && waitpid(pid, NULL, 0) == pid && !(srv = 0));
 	return 0;
 }

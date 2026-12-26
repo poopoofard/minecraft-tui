@@ -13,7 +13,7 @@ mkjar(const char *dir, const char *f, const char *m1, const char *c1,
       const char *m2, const char *c2)
 {
 	char *path = strfmt("%s/%s", dir, f), *stage = strfmt("%s.s", path);
-	mkdirp(stage);
+	mkdirs(stage);
 	mkfile(strfmt("%s/%s", stage, m1), c1);
 	if (m2)
 		mkfile(strfmt("%s/%s", stage, m2), c2);
@@ -70,7 +70,7 @@ testmods(const char *dir, const Inst *in, const char *mods)
 	      "{\"modListVersion\":2,\"modList\":[{\"name\":\"Ob\",\"version\":\"0.2\"}]}");
 	mkfile(strfmt("%s/broken.jar", mods), "not a zip");
 	mkfile(strfmt("%s/plain.zip", mods), "plain"); mkfile(strfmt("%s/upper.JAR", mods), "u");
-	mkdirp(strfmt("%s/dir.jar", mods));
+	mkdirs(strfmt("%s/dir.jar", mods));
 	clist(&cs, in, CMODS);
 	CHECK(cs.n == LEN(t));
 	for (i = 0; i < cs.n; i++)
@@ -88,7 +88,7 @@ testmods(const char *dir, const Inst *in, const char *mods)
 	mkfile(p, "other");
 	CHECK(FAILS(contentadd(in, CMODS, p)) && strstr(errstr, "already exists"));
 	CHECK(streq(readfile(strfmt("%s/localmod.jar", mods), NULL), "local"));
-	mkdirp(strfmt("%s/moddir", dir));
+	mkdirs(strfmt("%s/moddir", dir));
 	CHECK(FAILS(contentadd(in, CMODS, strfmt("%s/moddir", dir))));
 	clist(&cs, in, CMODS);
 	CHECK((c = findc(&cs, "localmod.jar")) && streq(c->name, "localmod.jar") && !c->version);
@@ -175,8 +175,8 @@ main(void)
 	Inst in = { .id = "test", .name = "test" };
 	Contents cs = { 0 };
 	char *game;
-	mkdirp("tmp"); CHECK(mkdtemp(dir));
-	mkdirp(game = strfmt("%s/game", dir));
+	mkdirs("tmp"); CHECK(mkdtemp(dir));
+	mkdirs(game = strfmt("%s/game", dir));
 	in.dir = in.gamedir = game;
 	clist(&cs, &in, CMODS); CHECK(cs.n == 0);
 	testmods(dir, &in, strfmt("%s/mods", game));

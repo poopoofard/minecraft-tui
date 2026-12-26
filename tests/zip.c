@@ -88,7 +88,7 @@ main(void)
 	struct stat st, st2;
 	int bad, esc;
 
-	mkdirp("tmp");
+	mkdirs("tmp");
 	CHECK((d = mkdtemp(tmpl)));
 	src = strfmt("%s/src", d);
 	writefile(strfmt("%s/pre/a.txt", src), "hello", 5, 0644);
@@ -175,9 +175,9 @@ main(void)
 	CHECK(lstat(strfmt("%s/hl", out), &st) < 0);
 
 	p = strfmt("%s/outside", d);
-	mkdirp(p);
+	mkdirs(p);
 	out = strfmt("%s/dsym", d);
-	mkdirp(out);
+	mkdirs(out);
 	CHECK(symlink("../outside", strfmt("%s/esc", out)) == 0);
 	zip = strfmt("%s/zipsym.zip", d);
 	a = mkarc(zip, 0);
@@ -186,7 +186,7 @@ main(void)
 	esc = FAILS(unzip(zip, out, "", NULL, 0)) && !exists(strfmt("%s/evil.txt", p));
 
 	out = strfmt("%s/realdst", d);
-	mkdirp(out);
+	mkdirs(out);
 	p = strfmt("%s/linkdst", d);
 	CHECK(symlink("realdst", p) == 0);
 	zip = strfmt("%s/link.zip", d);
@@ -225,8 +225,8 @@ main(void)
 	ziphas(z1, "META-INF/MANIFEST.MF", NULL);
 
 	a1 = strfmt("%s/empty", d);
-	mkdirp(a1);
-	mkdirp(strfmt("%s/emptydir", a1));
+	mkdirs(a1);
+	mkdirs(strfmt("%s/emptydir", a1));
 	writefile(strfmt("%s/f", a1), "x", 1, 0644);
 	zipdir(mout, a1, NULL);
 	ziphas(mout, "f", "x");

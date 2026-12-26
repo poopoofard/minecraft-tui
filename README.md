@@ -49,6 +49,32 @@ Edit `config.mk` to change `PREFIX` or `VERSION`, then:
 python), and `make uninstall` removes the binary and man
 page.
 
+### OpenIndiana
+
+	pkg install developer/gcc-14 developer/build/pkg-config system/header
+
+then uncomment the OpenIndiana lines at the end of `config.mk` and build as
+above. Java runtimes are not downloaded there, install one with `pkg`, such as
+`runtime/java/openjdk21`.
+
+Nobody publishes LWJGL, the library the game uses for graphics, sound and input,
+for illumos, so you have to build it. Look up the version the game uses in the
+`libraries/org/lwjgl/lwjgl` directory once the first start has failed; this is
+for 3.3.3, that of Minecraft 1.21.1:
+
+	curl -LO https://github.com/LWJGL/lwjgl3/archive/refs/tags/3.3.3.tar.gz
+	curl -LO https://github.com/glfw/glfw/archive/refs/tags/3.4.tar.gz
+	for i in 3.3.3 3.4; do python3 -m tarfile -e $i.tar.gz; done
+	contrib/openindiana/lwjgl.sh lwjgl3-3.3.3 glfw-3.4 ~/lwjgl-3.3.3
+
+Then set the JVM arguments of the instance to
+
+	-Dorg.lwjgl.librarypath=/export/home/you/lwjgl-3.3.3 -XX:+UseSerialGC
+
+The second one avoids a crash of OpenJDK 21 in its default garbage collector.
+LWJGL complains about incompatible versions because these are not its own
+builds; that is harmless. The game needs OpenGL 3.2.
+
 ## Running
 
 	minecraft-tui

@@ -22,10 +22,8 @@ $(OBJ): config.h config.mk mctui.h
 minecraft-tui: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(LDFLAGS)
 
-.c:
+tests/%: tests/%.c $(LIB) tests/test.h
 	$(CC) $(CFLAGS) -std=gnu99 -Wno-pedantic -o $@ $< $(LIB) $(LDFLAGS)
-
-$(TESTS): $(LIB) tests/test.h
 
 check: $(TESTS)
 	@for t in $(TESTS); do echo "$$t"; ./$$t || exit 1; done
@@ -41,7 +39,7 @@ clean:
 dist: clean
 	mkdir -p minecraft-tui-$(VERSION)
 	cp -R LICENSE README.md Makefile config.mk config.def.h mctui.h minecraft-tui.1 *.c \
-		tests minecraft-tui-$(VERSION)
+		tests contrib minecraft-tui-$(VERSION)
 	tar -czf minecraft-tui-$(VERSION).tar.gz minecraft-tui-$(VERSION)
 	rm -rf minecraft-tui-$(VERSION)
 

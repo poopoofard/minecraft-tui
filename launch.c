@@ -99,7 +99,7 @@ launchargv(Strv *sv, const Inst *in, const Json *a, int mode, const char *world,
 	if (!java.version)
 		java = javafind(p.javamajors);
 	rmrf(natives);
-	mkdirp(natives);
+	mkdirs(natives);
 	for (i = 0; i < p.natives.n; i++)
 		unzip(p.natives.v[i], natives, "", excl, 0);
 	if (p.jarmods.n) {
@@ -228,6 +228,7 @@ supervise(void *arg)
 	Game *g = arg;
 	const Inst *in = g->in;
 	struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+	struct sigaction sa = { .sa_handler = stop, .sa_flags = SA_RESTART }; /* signal() may be for one time only */
 	int fd = open(strfmt("%s/mctui.pid", in->dir), O_RDWR | O_CREAT | O_CLOEXEC, 0600), log, r;
 	time_t start;
 	size_t i;
@@ -244,8 +245,8 @@ supervise(void *arg)
 		for (i = 0; i < g->argv.n; i++)
 			dprintf(1, "%s\n", g->token ? strrepl(g->argv.v[i], g->token, "<token>") : g->argv.v[i]);
 	}
-	signal(SIGTERM, stop);
-	signal(SIGALRM, stop);
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGALRM, &sa, NULL);
 	signal(SIGINT, SIG_IGN); /* for the game */
 	setenv("INST_NAME", in->name, 1);
 	setenv("INST_ID", in->id, 1);
@@ -268,7 +269,7 @@ launch(const Inst *in, const Json *a, int mode, const char *world, const char *s
 
 	if (launchpid(in))
 		err("%s is already running", in->name);
-	mkdirp(in->gamedir);
+	mkdirs(in->gamedir);
 	launchargv(&g.argv, in, a, mode, world, server);
 	instset(in, "lastLaunchTime", strfmt("%ld000", (long)time(NULL)));
 	if (fg) {
