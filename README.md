@@ -119,9 +119,9 @@ Microsoft login needs your own Azure application client id:
 4. Set `msaclientid` in `config.h`, or export `$MCTUI_CLIENT_ID`.
 
 Until then you can import a still valid session from Prism by pressing `p` on
-the accounts screen (it lasts until token expiry, about a day), or play the
-demo with `D` on the instances screen. Offline profiles need one account which
-proved ownership first.
+the accounts screen (it lasts until token expiry, about a day), add an
+offline profile there with `f`, or play the demo with `D` on the instances
+screen.
 
 ## Credits
 

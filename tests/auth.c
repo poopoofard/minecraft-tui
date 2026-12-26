@@ -52,7 +52,10 @@ int main(void)
 	as = acctload();
 	CHECK(cnt(as, NULL) == 0 && !acctactive(as));
 	g_as = as; g_name = "Steve"; errstr[0] = '\0';
-	CHECK(FAILS(fail_offline()) && errstr[0] && cnt(as, NULL) == 0);
+	acctoffline(as, "Steve"); /* needs no other account */
+	CHECK(cnt(as, NULL) == 1 && acctactive(as) == find(as, "offline", suuid));
+	acctremove(as, acctactive(as));
+	CHECK(cnt(as, NULL) == 0 && !acctactive(as));
 	now = (long)time(NULL);
 	fixture = strfmt(
 		"{\"formatVersion\":3,\"accounts\":[{\"type\":\"MSA\",\"active\":true,"

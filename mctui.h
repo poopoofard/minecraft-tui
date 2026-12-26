@@ -300,8 +300,7 @@ Json *acctactive(const Json *accts); /* or NULL */
 /* these change the list and save it */
 void acctactivate(Json *accts, const Json *a);
 void acctremove(Json *accts, const Json *a);
-/* offline profile, uuid = md5 of "OfflinePlayer:<name>" (version 3). Like Prism Launcher this is
- * refused until the list holds a Microsoft account, i.e. one that proved game ownership. */
+/* offline profile, uuid = md5 of "OfflinePlayer:<name>" (version 3) */
 void acctoffline(Json *accts, const char *name);
 /* read-only import of accounts whose minecraft token has not expired from Prism's accounts.json (path) */
 void acctimport(Json *accts, const char *path);

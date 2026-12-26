@@ -107,15 +107,9 @@ acctoffline(Json *accts, const char *name)
 	static const char ok[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_";
 	const char *s = strfmt("OfflinePlayer:%s", name);
 	char *uuid = hash("MD5", s, strlen(s));
-	Json *a;
 
 	if (!*name || strlen(name) > 16 || strspn(name, ok) != strlen(name))
 		err("offline name must be 1-16 letters, digits or _");
-	jforeach(a, accts)
-		if (!offline(a))
-			break;
-	if (!a)
-		err("offline mode requires a Microsoft account, add one first");
 	uuid[12] = '3'; /* version, then variant */
 	uuid[16] = "89ab"[strtol((char[]){ uuid[16], 0 }, NULL, 16) & 3];
 	acctactivate(accts, put(accts, "offline", uuid, name));
