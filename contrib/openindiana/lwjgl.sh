@@ -5,8 +5,14 @@
 [ $# = 1 ] || [ $# = 2 ] || { echo "usage: $0 version [outdir]" >&2; exit 1; }
 set -u
 V=$1; OUT=${2:-${XDG_DATA_HOME:-$HOME/.local/share}/minecraft-tui/lwjgl/$V}
-mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd) && W=$(mktemp -d) || exit 1
+W=$(mktemp -d) || exit 1
 trap 'rm -r "${W:?}"' EXIT
+trap 'exit 1' INT HUP TERM
+DEST=$OUT; OUT=$W/out; mkdir "$OUT"
+finish() { # the launcher takes what is there, so only put complete results there
+	mkdir -p "$DEST" && mv -f "$OUT"/* "$DEST" && echo "done: $DEST" && exit 0
+	exit 1
+}
 H=$(cd "$(dirname "$0")" && pwd)
 GH=https://github.com
 A=/usr/lib/amd64
@@ -29,8 +35,7 @@ case $V in
 2.*) # the last release has natives for solaris, those of newer nightlies are the same
 	get https://downloads.sourceforge.net/project/java-game-lib/Official%20Releases/LWJGL%202.9.3/lwjgl-2.9.3.zip lwjgl
 	cp "$D/native/solaris/liblwjgl64.so" "$OUT" && ln -sf "$A/libopenal.so.1" "$OUT/libopenal64.so" || exit 1
-	echo "done: $OUT"
-	exit 0 ;;
+	finish ;;
 esac
 syslib libfreetype.so.6 system/library/freetype-2
 case $V in
@@ -49,16 +54,15 @@ objs() { # name flags sources...
 	local n=$1 f=$2; shift 2; mkdir -p "$W/$n"
 	cat >"$W/cc" <<-EOF
 		o=$W/$n/\$(basename \$1).o
-		gcc $CF $f -c -o \$o \$1 2>\$o.err || { echo "FAILED \$1"; grep error: \$o.err; }
+		gcc $CF $f -c -o \$o \$1 2>\$o.err || { echo "FAILED \$1"; grep error: \$o.err; exit 1; }
 	EOF
-	printf '%s\n' "$@" | xargs -P 4 -n 1 sh "$W/cc"
+	printf '%s\n' "$@" | xargs -P 4 -n 1 sh "$W/cc" || fail=1
 }
 lib() { # name flags libs sources...
 	local n=$1 f=$2 l=$3; shift 3; objs $n "$f" "$@"
 	gcc -m64 -shared -pthread -Wl,-z,defs -Wl,-h,lib$n.so -o "$OUT/lib$n.so" "$W/$n"/*.o $l 2>&1 | grep -v '^collect2' | head -15
 	[ -s "$OUT/lib$n.so" ] && echo "built lib$n.so" || { echo "NOT BUILT lib$n.so"; fail=1; }
 }
-rm -f "$OUT"/lib{lwjgl*,glfw}.so
 
 # what it calls C with
 if [ -d "$L/core/src/main/c/dyncall" ]; then
@@ -108,7 +112,7 @@ if [ -d "$L/shaderc" ] && [ "${V#3.4}" != "$V" ]; then
 		-DSHADERC_SKIP_TESTS=ON -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
 		-DENABLE_GLSLANG_BINARIES=OFF -DSPIRV_SKIP_EXECUTABLES=ON -DSPIRV_SKIP_TESTS=ON \
 		-DSHADERC_GLSLANG_DIR="$GL" -DSHADERC_SPIRV_TOOLS_DIR="$ST" -DSHADERC_SPIRV_HEADERS_DIR="$SH" &&
-	ninja -C "$W/b" -j 4 shaderc glslang-default-resource-limits spirv-cross) >"$W/shaders.log" 2>&1 || { grep -A5 -i error "$W/shaders.log" | head -20; fail=1; }
+	ninja -C "$W/b" -j 4 shaderc glslang-default-resource-limits spirv-cross) >"$W/shaders.log" 2>&1 || { grep -i error "$W/shaders.log" | head -20; fail=1; }
 	cp "$W/b/libspirv-cross.so" "$OUT" && echo "built libspirv-cross.so" || fail=1
 	# LWJGL also wants the functions of the libraries that shaderc uses
 	g++ -m64 -shared -static-libstdc++ -static-libgcc -Wl,-z,defs -Wl,-h,libshaderc.so -o "$OUT/libshaderc.so" \
@@ -121,5 +125,6 @@ get $GH/glfw/glfw/archive/refs/tags/3.4.tar.gz glfw; G=$D/src
 lib glfw "-D_GLFW_X11 -D_GLFW_BUILD_DLL -I$D/include" "-lm -lrt -lX11" \
 	"$G"/{context,init,input,monitor,platform,vulkan,window,egl_context,osmesa_context,null_init,null_monitor,null_window,null_joystick}.c \
 	"$G"/{posix_module,posix_time,posix_thread,posix_poll,x11_init,x11_monitor,x11_window,xkb_unicode,glx_context}.c
-[ $fail = 0 ] && echo "done: $OUT"
-exit $fail
+[ $fail = 0 ] && finish
+echo "failed, nothing was installed" >&2
+exit 1

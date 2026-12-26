@@ -83,7 +83,7 @@ hasarg(const Strv *sv, const char *start, const char *part)
 	size_t i;
 
 	for (i = 0; i < sv->n; i++)
-		if (!strncmp(sv->v[i], start, strlen(start)) && strstr(sv->v[i], part))
+		if (!strncmp(sv->v[i], start, strlen(start)) && hassuffix(sv->v[i], part))
 			return 1;
 	return 0;
 }
@@ -99,7 +99,8 @@ sunargs(Strv *sv, const Profile *p)
 	if (!hasarg(sv, "-XX:+Use", "GC")) /* G1 of OpenJDK 21 crashes */
 		strvpush(sv, "-XX:+UseSerialGC");
 	/* malloc() cannot grow past a heap in the low addresses */
-	strvpush(sv, "-XX:HeapBaseMinAddress=8g");
+	if (!hasarg(sv, "-XX:HeapBaseMinAddress=", ""))
+		strvpush(sv, "-XX:HeapBaseMinAddress=8g");
 	/* the options of Minecraft 26 leave no stack to the small default */
 	ADD(sv, "-Djdk.lang.processReaperUseDefaultStackSize=true", "-Dorg.lwjgl.system.allocator=system");
 	for (i = 0; i < p->classpath.n && !hasarg(sv, "-Dorg.lwjgl.librarypath=", ""); i++) {
@@ -112,7 +113,8 @@ sunargs(Strv *sv, const Profile *p)
 		ver = substrdup(s, n);
 		dir = datapath(strfmt("lwjgl/%s", ver));
 		if (!exists(dir))
-			err("no LWJGL natives, run contrib/openindiana/lwjgl.sh %s %s", ver, dir);
+			err("no LWJGL natives, run contrib/openindiana/lwjgl.sh %s '%s'",
+			    ver, strrepl(dir, "'", "'\\''"));
 		strvpush(sv, strfmt("-Dorg.lwjgl.librarypath=%s", dir));
 	}
 }

@@ -61,20 +61,24 @@ depends on the version of Minecraft:
 |------------------|--------------------------|-------|
 | 1.0 - 1.12.2     | `runtime/java/openjdk8`  | 2.9.4 |
 | 1.14.3 - 1.16.5  | `runtime/java/openjdk8`  | 3.2.2 |
+| 1.17 - 1.18.2    | `runtime/java/openjdk17` | 3.2.2 |
+| 1.19 - 1.20.1    | `runtime/java/openjdk17` | 3.3.1 |
+| 1.20.2 - 1.20.4  | `runtime/java/openjdk17` | 3.3.2 |
 | 1.20.5 - 1.21.11 | `runtime/java/openjdk21` | 3.3.3 |
-| 26.4             | `runtime/java/openjdk25` | 3.4.3 |
+| 26.1 - 26.2      | `runtime/java/openjdk25` | 3.4.1 |
+| 26.3 - 26.4.1    | `runtime/java/openjdk25` | 3.4.3 |
 
-For 26.4 that is
+For 26.4:
 
 	pkg install runtime/java/openjdk25 library/sdl3 developer/build/cmake developer/build/ninja
 	contrib/openindiana/lwjgl.sh 3.4.3
 
-The others only need the Java package and the script with their LWJGL version. LWJGL 3 is built with the headers of `runtime/java/openjdk21` or
-newer. The launcher finds the result on its own, and says what to run when the
-natives for an instance are missing. LWJGL complains about incompatible
-versions because these are not its own builds; that is harmless. Without a
-graphics driver use low video settings; the title
-screen of 1.8.9 is then too slow to react to clicks.
+The others only need the Java package and the script with their LWJGL version.
+LWJGL 3 is built with the headers of `runtime/java/openjdk21` or newer. The
+launcher finds the result on its own, and says what to run when the natives for
+an instance are missing. LWJGL complains about incompatible versions because
+these are not its own builds; that is harmless. Without a graphics driver use low
+video settings.
 
 ## Running
 

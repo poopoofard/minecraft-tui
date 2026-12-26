@@ -247,6 +247,73 @@ static void testbugs(Inst *in, Json *a)
 	CHECK((s = instget(in, "lastTimePlayed")) && strtol(s, NULL, 10) < 60); /* a duration */
 }
 
+#ifdef __sun
+static int countarg(const Strv *sv, const char *arg)
+{
+	size_t i;
+	int n = 0;
+	for (i = 0; i < sv->n; i++) if (!strcmp(sv->v[i], arg)) n++;
+	return n;
+}
+static int countprefix(const Strv *sv, const char *prefix)
+{
+	size_t i, n = strlen(prefix);
+	int c = 0;
+	for (i = 0; i < sv->n; i++) if (!strncmp(sv->v[i], prefix, n)) c++;
+	return c;
+}
+static void suninst(Inst *in, const char *name, const char *ver, const char *mc, const char *lw, const char *java)
+{
+	instcreate(in, name, ver, NULL, NULL);
+	putfile(strfmt("%s/patches/net.minecraft.json", in->dir), strfmt(
+	    "{\"type\":\"release\",\"order\":-2,\"mainClass\":\"net.minecraft.client.main.Main\","
+	    "\"minecraftArguments\":\"--username ${auth_player_name}\",\"mainJar\":%s,\"libraries\":[%s]}", mc, lw), 0644);
+	instset(in, "OverrideJavaLocation", "true");
+	instset(in, "JavaPath", java);
+}
+static void testsun(Json *a, const char *java)
+{
+	Inst s3, s2;
+	Strv av;
+	char *mc = mkartifact("com.mojang:minecraft:sun", "com/mojang/minecraft/sun/minecraft-sun.jar", "sun");
+	char *l3 = mkartifact("org.lwjgl:lwjgl:3.4.3-mojang",
+	    "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang.jar", "lwjgl3");
+	char *l2 = mkartifact("org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209",
+	    "org/lwjgl/lwjgl/lwjgl/2.9.4-nightly-20150209/lwjgl-2.9.4-nightly-20150209.jar", "lwjgl2");
+
+	suninst(&s3, "Sun LWJGL3", "sun3", mc, l3, java);
+	CHECK(badargv(&s3, a, LONLINE, NULL, NULL));
+	CHECK(strstr(errstr, "contrib/openindiana/lwjgl.sh") && strstr(errstr, "lwjgl.sh 3.4.3 '"));
+	mkdirs(datapath("lwjgl/3.4.3"));
+	av = mkargv(&s3, a, LONLINE, NULL, NULL);
+	CHECK(argidx(&av, strfmt("-Dorg.lwjgl.librarypath=%s", datapath("lwjgl/3.4.3"))) >= 0);
+	CHECK(countprefix(&av, "-Dorg.lwjgl.librarypath=") == 1);
+	CHECK(countarg(&av, "-XX:+UseSerialGC") == 1 && countarg(&av, "-XX:HeapBaseMinAddress=8g") == 1);
+	CHECK(argidx(&av, "-Djdk.lang.processReaperUseDefaultStackSize=true") >= 0);
+	CHECK(argidx(&av, "-Dorg.lwjgl.system.allocator=system") >= 0);
+
+	/* options from the user's JvmArgs are not added again */
+	instset(&s3, "OverrideJavaArgs", "true");
+	instset(&s3, "JvmArgs", "-XX:+UseGCOverheadLimit -XX:HeapBaseMinAddress=4g -Dorg.lwjgl.librarypath=/custom");
+	av = mkargv(&s3, a, LONLINE, NULL, NULL);
+	CHECK(countarg(&av, "-XX:+UseSerialGC") == 1);
+	CHECK(countarg(&av, "-XX:HeapBaseMinAddress=4g") == 1 && countprefix(&av, "-XX:HeapBaseMinAddress=") == 1);
+	CHECK(countarg(&av, "-Dorg.lwjgl.librarypath=/custom") == 1 && countprefix(&av, "-Dorg.lwjgl.librarypath=") == 1);
+	instset(&s3, "JvmArgs", "-XX:+UseG1GC");
+	av = mkargv(&s3, a, LONLINE, NULL, NULL);
+	CHECK(countprefix(&av, "-XX:+UseSerialGC") == 0 && countarg(&av, "-XX:+UseG1GC") == 1);
+
+	suninst(&s2, "Sun LWJGL2", "sun2", mc, l2, java);
+	CHECK(badargv(&s2, a, LONLINE, NULL, NULL));
+	CHECK(strstr(errstr, "contrib/openindiana/lwjgl.sh") && strstr(errstr, "lwjgl.sh 2.9.4 '"));
+	mkdirs(datapath("lwjgl/2.9.4"));
+	av = mkargv(&s2, a, LONLINE, NULL, NULL);
+	CHECK(argidx(&av, strfmt("-Dorg.lwjgl.librarypath=%s", datapath("lwjgl/2.9.4"))) >= 0);
+	CHECK(countprefix(&av, "-Dorg.lwjgl.librarypath=") == 1);
+	CHECK(countarg(&av, "-XX:+UseSerialGC") == 1 && countarg(&av, "-XX:HeapBaseMinAddress=8g") == 1);
+}
+#endif
+
 int main(void)
 {
 	char tmpl[] = "tmp/launch-XXXXXX", cwd[4096];
@@ -302,6 +369,9 @@ int main(void)
 	buf = readfile(strfmt("%s/libraries/org/test/alpha/1.0/alpha-1.0.jar", ddir), &n);
 	CHECK(buf && n == 5 && !memcmp(buf, "alpha", 5));
 	testbugs(&in, a);
+#ifdef __sun
+	testsun(a, java);
+#endif
 	rmrf(root);
 	return 0;
 }
