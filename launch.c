@@ -76,6 +76,48 @@ joinargs(Strv *sv, const Profile *p, const char *world, const char *server)
 	}
 }
 
+#ifdef __sun
+static int
+hasarg(const Strv *sv, const char *start, const char *part)
+{
+	size_t i;
+
+	for (i = 0; i < sv->n; i++)
+		if (!strncmp(sv->v[i], start, strlen(start)) && strstr(sv->v[i], part))
+			return 1;
+	return 0;
+}
+
+/* nobody publishes natives of LWJGL for illumos, use those of contrib/openindiana/lwjgl.sh */
+static void
+sunargs(Strv *sv, const Profile *p)
+{
+	static const char lw[] = "/org/lwjgl/lwjgl/";
+	const char *s, *ver, *dir;
+	size_t i, n;
+
+	if (!hasarg(sv, "-XX:+Use", "GC")) /* G1 of OpenJDK 21 crashes */
+		strvpush(sv, "-XX:+UseSerialGC");
+	/* malloc() cannot grow past a heap in the low addresses */
+	strvpush(sv, "-XX:HeapBaseMinAddress=8g");
+	/* the options of Minecraft 26 leave no stack to the small default */
+	ADD(sv, "-Djdk.lang.processReaperUseDefaultStackSize=true", "-Dorg.lwjgl.system.allocator=system");
+	for (i = 0; i < p->classpath.n && !hasarg(sv, "-Dorg.lwjgl.librarypath=", ""); i++) {
+		if (!(s = strstr(p->classpath.v[i], lw)))
+			continue;
+		s += strlen(lw);
+		s += strncmp(s, "lwjgl/", 6) ? 0 : 6; /* LWJGL 2 */
+		if (!(n = strspn(s, "0123456789.")))
+			continue;
+		ver = substrdup(s, n);
+		dir = datapath(strfmt("lwjgl/%s", ver));
+		if (!exists(dir))
+			err("no LWJGL natives, run contrib/openindiana/lwjgl.sh %s %s", ver, dir);
+		strvpush(sv, strfmt("-Dorg.lwjgl.librarypath=%s", dir));
+	}
+}
+#endif
+
 void
 launchargv(Strv *sv, const Inst *in, const Json *a, int mode, const char *world, const char *server)
 {
@@ -126,6 +168,9 @@ launchargv(Strv *sv, const Inst *in, const Json *a, int mode, const char *world,
 		strvsplit(sv, s);
 	if (p.jvmargs.n)
 		strvadd(sv, (const char **)p.jvmargs.v);
+#ifdef __sun
+	sunargs(sv, &p);
+#endif
 	if (p.jarmods.n || strvhas(&p.traits, "legacyFML"))
 		ADD(sv, "-Dfml.ignoreInvalidMinecraftCertificates=true", "-Dfml.ignorePatchDiscrepancies=true");
 	ADD(sv, strfmt("-Djava.library.path=%s", natives), strfmt("-Djna.tmpdir=%s", natives),

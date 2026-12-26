@@ -1,34 +1,125 @@
 #!/bin/bash
 # See LICENSE file for copyright and license details.
-# Build the native libraries of LWJGL 3 that Minecraft needs on OpenIndiana.
-# usage: lwjgl.sh lwjgl-source glfw-source outdir
-[ $# = 3 ] || { echo "usage: $0 lwjgl-source glfw-source outdir" >&2; exit 1; }
+# Get the native libraries of the LWJGL version that Minecraft needs on OpenIndiana.
+# usage: lwjgl.sh version [outdir], minecraft-tui looks in the default outdir
+[ $# = 1 ] || [ $# = 2 ] || { echo "usage: $0 version [outdir]" >&2; exit 1; }
 set -u
-L=$(cd "$1" && pwd)/modules/lwjgl; G=$(cd "$2" && pwd)/src; mkdir -p "$3"; OUT=$(cd "$3" && pwd)
-W=$(mktemp -d); trap 'rm -r "${W:?}"' EXIT
-J=$(dirname "$(dirname "$(readlink -f /usr/bin/javac)")")/include
+V=$1; OUT=${2:-${XDG_DATA_HOME:-$HOME/.local/share}/minecraft-tui/lwjgl/$V}
+mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd) && W=$(mktemp -d) || exit 1
+trap 'rm -r "${W:?}"' EXIT
 H=$(cd "$(dirname "$0")" && pwd)
+GH=https://github.com
+A=/usr/lib/amd64
+
+get() { # url dir
+	mkdir -p "$W/$2" && echo "getting $1" && curl -fsSL -o "$W/$2.pkg" "$1" || exit 1
+	case $1 in
+	*.zip) python3 -I -m zipfile -e "$W/$2.pkg" "$W/$2" ;;
+	*) python3 -I -m tarfile -e "$W/$2.pkg" "$W/$2" ;;
+	esac || exit 1
+	set -- "$W/$2"/*; D=$1
+}
+syslib() { # name package, a library of the system
+	[ -e "$A/$1" ] || { echo "$1 is missing, install $2" >&2; exit 1; }
+	ln -sf "$A/$1" "$OUT/${1%.so.*}.so"
+}
+
+syslib libopenal.so.1 library/audio/openal
+case $V in
+2.*) # the last release has natives for solaris, those of newer nightlies are the same
+	get https://downloads.sourceforge.net/project/java-game-lib/Official%20Releases/LWJGL%202.9.3/lwjgl-2.9.3.zip lwjgl
+	cp "$D/native/solaris/liblwjgl64.so" "$OUT" && ln -sf "$A/libopenal.so.1" "$OUT/libopenal64.so" || exit 1
+	echo "done: $OUT"
+	exit 0 ;;
+esac
+syslib libfreetype.so.6 system/library/freetype-2
+case $V in
+3.4*) for i in cmake ninja; do
+		command -v $i >/dev/null || { echo "$i is missing, install developer/build/$i" >&2; exit 1; }
+	done ;;
+esac
+
+J=$(dirname "$(dirname "$(readlink -f /usr/bin/javac)")")/include
+[ -f "$J/jni.h" ] || { echo "jni.h is missing, install runtime/java/openjdk21" >&2; exit 1; }
+get $GH/LWJGL/lwjgl3/archive/refs/tags/$V.tar.gz lwjgl; L=$D/modules/lwjgl
 CF="-m64 -std=gnu11 -O2 -fPIC -pthread -DNDEBUG -D__EXTENSIONS__ -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -w"
 JF="-include $H/compat.h -DLWJGL_LINUX -DLWJGL_x64 -I$J -I$J/solaris -I$L/core/src/main/c -I$L/core/src/main/c/linux"
 fail=0
-lib() { # name flags libs sources...
-	local n=$1 f=$2 l=$3 s o; shift 3; mkdir -p "$W/$n"
+objs() { # name flags sources...
+	local n=$1 f=$2; shift 2; mkdir -p "$W/$n"
 	cat >"$W/cc" <<-EOF
-		o=$W/$n/\$(basename \$1 .c).o
+		o=$W/$n/\$(basename \$1).o
 		gcc $CF $f -c -o \$o \$1 2>\$o.err || { echo "FAILED \$1"; grep error: \$o.err; }
 	EOF
 	printf '%s\n' "$@" | xargs -P 4 -n 1 sh "$W/cc"
+}
+lib() { # name flags libs sources...
+	local n=$1 f=$2 l=$3; shift 3; objs $n "$f" "$@"
 	gcc -m64 -shared -pthread -Wl,-z,defs -Wl,-h,lib$n.so -o "$OUT/lib$n.so" "$W/$n"/*.o $l 2>&1 | grep -v '^collect2' | head -15
 	[ -s "$OUT/lib$n.so" ] && echo "built lib$n.so" || { echo "NOT BUILT lib$n.so"; fail=1; }
 }
-lib lwjgl "$JF -DCOMPAT_FFI -I/usr/lib/amd64/libffi-3.2.1/include" "-lffi -lsocket" "$H/compat.c" "$L"/core/src/main/c/*.c "$L"/core/src/generated/c/*.c \
+rm -f "$OUT"/lib{lwjgl*,glfw}.so
+
+# what it calls C with
+if [ -d "$L/core/src/main/c/dyncall" ]; then
+	get https://dyncall.org/r1.0/dyncall-1.0.tar.gz dyncall
+	CC="-I$D/dyncall -I$D/dyncallback -I$D/dynload"
+	objs lwjgl "$CC" $(ls "$D"/dyncall/dyncall_{vector,api,callvm,callvm_base,callf,struct}.c "$D"/dyncall/dyncall_call.S \
+		"$D"/dyncallback/dyncall_{callback,thunk,alloc_wx,args}.c "$D"/dyncallback/dyncall_callback_arch.S "$D"/dynload/dynload{,_syms}.c)
+else
+	get $GH/libffi/libffi/releases/download/v3.8.0/libffi-3.8.0.tar.gz libffi
+	(cd "$D" && CC="gcc -m64" bash ./configure --disable-shared --disable-docs --disable-dependency-tracking) >"$W/ffi.log" 2>&1
+	I=$(dirname "$(ls "$D"/*/fficonfig.h "$D"/fficonfig.h 2>/dev/null | head -1)")
+	[ -f "$I/include/ffi.h" ] || { tail "$W/ffi.log"; exit 1; }
+	CC="-DCOMPAT_FFI -DHAVE_CONFIG_H -I$I -I$I/include -I$D/include -I$D/src/x86"
+	objs lwjgl "$CC" $(ls "$D"/src/{prep_cif,types,raw_api,java_raw_api,closures,tramp}.c "$D"/src/x86/{ffi64,ffiw64}.c "$D"/src/x86/{unix64,win64}.S)
+fi
+lib lwjgl "$JF $CC" "-lsocket" "$L"/core/src/main/c/*.c "$L"/core/src/generated/c/*.c \
 	$(ls "$L"/core/src/generated/c/linux/*.c | grep -Ev "uring|UIO")
 lib lwjgl_opengl "$JF -I$L/opengl/src/main/c" "" $(ls "$L"/opengl/src/generated/c/*.c | grep -v WGL)
 lib lwjgl_stb "$JF -isystem $L/stb/src/main/c" "-lm" "$L"/stb/src/generated/c/*.c
 lib lwjgl_tinyfd "$JF -I$L/tinyfd/src/main/c" "" "$L"/tinyfd/src/main/c/*.c "$L"/tinyfd/src/generated/c/*.c
-lib glfw "-D_GLFW_X11 -D_GLFW_BUILD_DLL -I$G/../include" "-lm -lrt -lX11" \
+
+[ -d "$L/spng" ] && lib lwjgl_spng "$JF -I$L/spng/src/main/c -I$L/core/src/main/c/dependencies/miniz" "-lm" \
+	"$L"/core/src/main/c/dependencies/miniz/*.c "$L"/spng/src/generated/c/*.c
+
+# shader compilers, Minecraft 26 needs them; this takes most of the time
+if [ -d "$L/shaderc" ] && [ "${V#3.4}" != "$V" ]; then
+	get $GH/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz spvc; X=$D
+	get $GH/KhronosGroup/glslang/archive/168d452a4f460d24b588fed08477a81c44ee27a1.tar.gz glslang; GL=$D
+	get $GH/KhronosGroup/SPIRV-Tools/archive/b707790a898e44038547df54580022fc1cf89c3d.tar.gz tools; ST=$D
+	get $GH/KhronosGroup/SPIRV-Headers/archive/29981f65241605e08b0ede4cfeb999fe3b723c6a.tar.gz headers; SH=$D
+	get $GH/google/shaderc/archive/refs/tags/v2026.3.tar.gz shaderc
+	cat >"$W/CMakeLists.txt" <<-EOF
+		cmake_minimum_required(VERSION 3.22)
+		project(shaders C CXX)
+		set(CMAKE_CXX_STANDARD 17)
+		set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+		add_subdirectory($D shaderc)
+		target_compile_definitions(shaderc PRIVATE SHADERC_SHAREDLIB SHADERC_IMPLEMENTATION)
+		file(GLOB SRC $X/spirv_*.cpp)
+		add_library(spirv-cross SHARED \${SRC})
+		target_compile_definitions(spirv-cross PRIVATE SPVC_EXPORT_SYMBOLS SPIRV_CROSS_C_API_CPP=1
+			SPIRV_CROSS_C_API_GLSL=1 SPIRV_CROSS_C_API_HLSL=1 SPIRV_CROSS_C_API_MSL=1 SPIRV_CROSS_C_API_REFLECT=1)
+	EOF
+	(cmake -G Ninja -S "$W" -B "$W/b" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+		-DCMAKE_C_FLAGS="-m64 -w -D__EXTENSIONS__" -DCMAKE_CXX_FLAGS="-m64 -w -D__EXTENSIONS__" \
+		-DCMAKE_SHARED_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
+		-DSHADERC_SKIP_TESTS=ON -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+		-DENABLE_GLSLANG_BINARIES=OFF -DSPIRV_SKIP_EXECUTABLES=ON -DSPIRV_SKIP_TESTS=ON \
+		-DSHADERC_GLSLANG_DIR="$GL" -DSHADERC_SPIRV_TOOLS_DIR="$ST" -DSHADERC_SPIRV_HEADERS_DIR="$SH" &&
+	ninja -C "$W/b" -j 4 shaderc glslang-default-resource-limits spirv-cross) >"$W/shaders.log" 2>&1 || { grep -A5 -i error "$W/shaders.log" | head -20; fail=1; }
+	cp "$W/b/libspirv-cross.so" "$OUT" && echo "built libspirv-cross.so" || fail=1
+	# LWJGL also wants the functions of the libraries that shaderc uses
+	g++ -m64 -shared -static-libstdc++ -static-libgcc -Wl,-z,defs -Wl,-h,libshaderc.so -o "$OUT/libshaderc.so" \
+		-Wl,-z,allextract $(find "$W/b" -name '*.a') -Wl,-z,defaultextract && echo "built libshaderc.so" || fail=1
+fi
+
+# windows and input
+[ -d "$L/sdl" ] && syslib libSDL3.so.0 library/sdl3
+get $GH/glfw/glfw/archive/refs/tags/3.4.tar.gz glfw; G=$D/src
+lib glfw "-D_GLFW_X11 -D_GLFW_BUILD_DLL -I$D/include" "-lm -lrt -lX11" \
 	"$G"/{context,init,input,monitor,platform,vulkan,window,egl_context,osmesa_context,null_init,null_monitor,null_window,null_joystick}.c \
 	"$G"/{posix_module,posix_time,posix_thread,posix_poll,x11_init,x11_monitor,x11_window,xkb_unicode,glx_context}.c
-ln -sf /usr/lib/amd64/libopenal.so.1 "$OUT/libopenal.so"
-ln -sf /usr/lib/amd64/libfreetype.so.6 "$OUT/libfreetype.so"
+[ $fail = 0 ] && echo "done: $OUT"
 exit $fail

@@ -53,26 +53,28 @@ page.
 	pkg install developer/gcc-14 developer/build/pkg-config system/header
 
 then uncomment the OpenIndiana lines at the end of `config.mk` and build as
-above. Java runtimes are not downloaded there, install one with `pkg`, such as
-`runtime/java/openjdk21`.
+above. Java runtimes are not downloaded there, and nobody publishes the natives
+of LWJGL, which the game uses for graphics, sound and input. What to install
+depends on the version of Minecraft:
 
-Nobody publishes LWJGL, the library the game uses for graphics, sound and input,
-for illumos, so you have to build it. Look up the version the game uses in the
-`libraries/org/lwjgl/lwjgl` directory once the first start has failed; this is
-for 3.3.3, that of Minecraft 1.21.1:
+| Minecraft        | Java                     | LWJGL |
+|------------------|--------------------------|-------|
+| 1.0 - 1.12.2     | `runtime/java/openjdk8`  | 2.9.4 |
+| 1.14.3 - 1.16.5  | `runtime/java/openjdk8`  | 3.2.2 |
+| 1.20.5 - 1.21.11 | `runtime/java/openjdk21` | 3.3.3 |
+| 26.4             | `runtime/java/openjdk25` | 3.4.3 |
 
-	curl -LO https://github.com/LWJGL/lwjgl3/archive/refs/tags/3.3.3.tar.gz
-	curl -LO https://github.com/glfw/glfw/archive/refs/tags/3.4.tar.gz
-	for i in 3.3.3 3.4; do python3 -m tarfile -e $i.tar.gz; done
-	contrib/openindiana/lwjgl.sh lwjgl3-3.3.3 glfw-3.4 ~/lwjgl-3.3.3
+For 26.4 that is
 
-Then set the JVM arguments of the instance to
+	pkg install runtime/java/openjdk25 library/sdl3 developer/build/cmake developer/build/ninja
+	contrib/openindiana/lwjgl.sh 3.4.3
 
-	-Dorg.lwjgl.librarypath=/export/home/you/lwjgl-3.3.3 -XX:+UseSerialGC
-
-The second one avoids a crash of OpenJDK 21 in its default garbage collector.
-LWJGL complains about incompatible versions because these are not its own
-builds; that is harmless. The game needs OpenGL 3.2.
+The others only need the Java package and the script with their LWJGL version. LWJGL 3 is built with the headers of `runtime/java/openjdk21` or
+newer. The launcher finds the result on its own, and says what to run when the
+natives for an instance are missing. LWJGL complains about incompatible
+versions because these are not its own builds; that is harmless. Without a
+graphics driver use low video settings; the title
+screen of 1.8.9 is then too slow to react to clicks.
 
 ## Running
 
