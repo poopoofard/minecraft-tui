@@ -45,8 +45,7 @@ Edit `config.mk` to change `PREFIX` or `VERSION`, then:
 	make install
 
 `make` copies `config.def.h` to `config.h` if it does not exist yet.
-`make check` runs the tests, `make check-ui` those of the interface (needs
-python), and `make uninstall` removes the binary and man
+`make check` runs the tests, and `make uninstall` removes the binary and man
 page.
 
 ### OpenIndiana

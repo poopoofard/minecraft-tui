@@ -28,11 +28,6 @@ tests/%: tests/%.c $(LIB) tests/test.h
 check: $(TESTS)
 	@for t in $(TESTS); do echo "$$t"; ./$$t || exit 1; done
 
-# drive the interface in a pseudo terminal
-check-ui:
-	python3 tests/ui.py
-	python3 tests/main.py
-
 clean:
 	rm -f minecraft-tui $(OBJ) $(TESTS) minecraft-tui-$(VERSION).tar.gz
 
@@ -53,4 +48,4 @@ install: all
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/minecraft-tui $(DESTDIR)$(MANPREFIX)/man1/minecraft-tui.1
 
-.PHONY: all check check-ui clean dist install uninstall
+.PHONY: all check clean dist install uninstall

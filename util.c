@@ -334,8 +334,11 @@ rmrf(const char *path)
 void
 cprf(const char *src, const char *dst)
 {
+	size_t n = strlen(src);
 	char *out;
 
+	if (!strncmp(dst, src, n) && dst[n] == '/') /* not every cp notices */
+		err("%s: cannot be copied into itself", src);
 	if (run((char *[]){ "cp", "-RPp", "--", (char *)src, (char *)dst, NULL }, &out))
 		err("%s", out);
 }

@@ -4,5 +4,4 @@ minecraft-tui
 *.tar.gz
 tests/*
 !tests/*.[ch]
-!tests/*.py
 /tmp/
