@@ -5,6 +5,11 @@
 #include <unistd.h>
 #include "mctui.h"
 
+typedef struct {
+	Inst in;
+	Json *groups;
+} Load;
+
 const Loader loaders[] = {
 	{ "net.fabricmc.fabric-loader", "Fabric", "fabric" },
 	{ "org.quiltmc.quilt-loader", "Quilt", "quilt" },
@@ -124,17 +129,24 @@ instset(const Inst *in, const char *key, const char *val)
 	writefile(path, buf, strlen(buf), 0644);
 }
 
-/* the group of an instance, which is also moved to the group *set if set is not NULL */
-static const char *
-groupof(const char *id, const char **set)
+static Json *
+loadgroups(void)
 {
-	char *path = datapath("instgroups.json");
-	Json *root = jloadobj(path), *gs, *g, *list, **p;
-	const char *group = NULL;
+	Json *root = jloadobj(datapath("instgroups.json"));
 
 	jsets(root, "formatVersion", "1");
-	if (!(gs = jget(root, "groups")))
-		gs = jset(root, "groups", jnew(JOBJ, NULL));
+	if (!jget(root, "groups"))
+		jset(root, "groups", jnew(JOBJ, NULL));
+	return root;
+}
+
+/* take an instance out of its group and return that, or NULL */
+static const char *
+ungroup(Json *root, const char *id)
+{
+	Json *gs = jget(root, "groups"), *g, *list, **p;
+	const char *group = NULL;
+
 	jforeach(g, gs) {
 		if (!(list = jget(g, "instances")))
 			continue;
@@ -147,19 +159,12 @@ groupof(const char *id, const char **set)
 		if (!list->child)
 			jset(gs, group, NULL);
 	}
-	if (!set)
-		return group;
-	if (*set && **set) {
-		if (!(list = jget(jget(gs, *set), "instances")))
-			list = jset(jset(gs, *set, jparse("{\"hidden\": false}")), "instances", jnew(JARR, NULL));
-		jadd(list, jnew(JSTR, id));
-	}
-	jsave(path, root, 0644);
-	return *set;
+	return group;
 }
 
-void
-instload(Inst *in, const char *id)
+/* groups is loaded when it is needed first, a list of instances shares it */
+static void
+load(Inst *in, const char *id, Json **groups)
 {
 	const char *uid, *ver;
 	char *s;
@@ -174,7 +179,8 @@ instload(Inst *in, const char *id)
 	if ((s = instget(in, "name")))
 		in->name = s;
 	in->played = (s = instget(in, "totalTimePlayed")) ? MAX(atol(s), 0) : 0;
-	in->group = groupof(id, NULL);
+	*groups = *groups ? *groups : loadgroups();
+	in->group = ungroup(*groups, id);
 	jforeach(c, jget(jload(strfmt("%s/mmc-pack.json", in->dir)), "components")) {
 		if (!(uid = jstr(c, "uid")) || !(ver = jstr(c, "version")))
 			continue;
@@ -187,10 +193,20 @@ instload(Inst *in, const char *id)
 	}
 }
 
-static void
-tryload(void *in)
+void
+instload(Inst *in, const char *id)
 {
-	instload(in, ((Inst *)in)->id);
+	Json *groups = NULL;
+
+	load(in, id, &groups);
+}
+
+static void
+tryload(void *arg)
+{
+	Load *l = arg;
+
+	load(&l->in, l->in.id, &l->groups);
 }
 
 static int
@@ -210,17 +226,17 @@ void
 instlist(Insts *is)
 {
 	Strv names = { 0 };
-	Inst in;
+	Load l = { .groups = NULL };
 	size_t i;
 
 	listdir(&names, datapath("instances"));
 	for (i = 0; i < names.n; i++) {
-		in.id = names.v[i];
-		if (!safename(in.id) || !exists(datapath("instances/%s/instance.cfg", in.id)))
+		l.in.id = names.v[i];
+		if (!safename(l.in.id) || !exists(datapath("instances/%s/instance.cfg", l.in.id)))
 			continue;
 		/* one with a broken file is listed with what could be read */
-		try(tryload, &in);
-		PUSH(is, in);
+		try(tryload, &l);
+		PUSH(is, l.in);
 	}
 	if (is->n)
 		qsort(is->v, is->n, sizeof *is->v, instcmp);
@@ -264,7 +280,7 @@ instcreate(Inst *in, const char *name, const char *mcver, const Loader *loader, 
 {
 	char *id = newid(name);
 
-	groupof(id, NULL); /* an error in that file should not come halfway */
+	loadgroups(); /* an error in that file should not come halfway */
 	*in = (Inst){ .dir = datapath("instances/%s", id) };
 	mkdirp(strfmt("%s/minecraft", in->dir));
 	instsetversion(in, mcver, loader, loaderver);
@@ -278,7 +294,15 @@ instcreate(Inst *in, const char *name, const char *mcver, const Loader *loader, 
 void
 instsetgroup(const Inst *in, const char *group)
 {
-	groupof(in->id, &group);
+	Json *root = loadgroups(), *gs = jget(root, "groups"), *list;
+
+	ungroup(root, in->id);
+	if (group && *group) {
+		if (!(list = jget(jget(gs, group), "instances")))
+			list = jset(jset(gs, group, jparse("{\"hidden\": false}")), "instances", jnew(JARR, NULL));
+		jadd(list, jnew(JSTR, in->id));
+	}
+	jsave(datapath("instgroups.json"), root, 0644);
 }
 
 void

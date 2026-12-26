@@ -243,14 +243,11 @@ mrpackimport(const char *path)
 	if (jnum(p.index, "formatVersion") != 1 || !jget(p.index, "files") || !jstr(deps, "minecraft") ||
 	    !jstr(p.index, "name"))
 		err("%s: invalid modpack", path);
-	for (l = loaders; l->uid; l++) {
-		if (!(v = jstr(deps, l->slug)))
-			v = jstr(deps, strfmt("%s-loader", l->slug));
-		if (v) {
+	for (l = loaders; l->uid; l++)
+		if ((v = jstr(deps, l->slug)) || (v = jstr(deps, strfmt("%s-loader", l->slug)))) {
 			loader = l;
 			lver = v;
 		}
-	}
 	instcreate(&p.in, jstr(p.index, "name"), jstr(deps, "minecraft"), loader, lver);
 	if (try(fillpack, &p) < 0) {
 		rmrf(p.in.dir);

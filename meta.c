@@ -227,13 +227,6 @@ addlib(Libs *ls, const Inst *in, const Json *lib)
 }
 
 static void
-override(const char **dst, const Json *j, const char *key)
-{
-	if (jstr(j, key))
-		*dst = jstr(j, key);
-}
-
-static void
 append(Strv *sv, const Json *arr)
 {
 	const Json *e;
@@ -247,14 +240,16 @@ static void
 merge(Profile *p, Libs *libs, const Comp *c, const Inst *in)
 {
 	const Json *e, *j = c->j;
-	const char *path, *arg;
+	const char *path, *arg, *s;
 
 	if (!strcmp(c->uid, "net.minecraft")) {
 		p->mcver = c->ver;
 		p->mctype = jstr(j, "type");
 	}
-	override(&p->mainclass, j, "mainClass");
-	override(&p->mcargs, j, "minecraftArguments");
+	if ((s = jstr(j, "mainClass")))
+		p->mainclass = s;
+	if ((s = jstr(j, "minecraftArguments")))
+		p->mcargs = s;
 	if ((e = jget(j, "assetIndex"))) {
 		if (!safename(p->assetid = jstr(e, "id")) || !jstr(e, "url"))
 			err("invalid asset index");

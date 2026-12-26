@@ -68,13 +68,14 @@ line(int y, int col, const char *s)
 static char *
 prompt(const char *label, const char *init)
 {
-	wchar_t *buf = xcalloc(strlen(init ? init : "") + 1, sizeof *buf);
+	const char *s = init ? init : "";
+	wchar_t *buf = xcalloc(strlen(s) + 1, sizeof *buf);
 	size_t len, cur, from, start;
 	wint_t key;
 	char *out;
 	int r, x;
 
-	len = mbstowcs(buf, init ? init : "", strlen(init ? init : ""));
+	len = mbstowcs(buf, s, strlen(s));
 	len = cur = len == (size_t)-1 ? 0 : len;
 	for (from = 0; from < len; from++)
 		if (!iswprint((wint_t)buf[from]))

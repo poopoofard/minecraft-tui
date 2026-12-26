@@ -215,15 +215,15 @@ refreshacct(void *accts)
 static void
 play(const Inst *in, int mode, const char *world)
 {
-	Json *accts = acctload();
+	Json *accts = acctload(), *a = acctactive(accts);
 
-	if (!acctactive(accts) && mode != LDEMO)
+	if (!a && mode != LDEMO)
 		err("no account: press A for accounts or D for the demo");
 	if (mode == LONLINE && try(refreshacct, accts) < 0) {
 		uiconfirm("%s. Play offline?", errstr);
 		mode = LOFFLINE;
 	}
-	launch(in, acctactive(accts), mode, world, NULL, 0);
+	launch(in, a, mode, world, NULL, 0);
 	uimsg(ColNorm, "started %s, L shows the log", in->name);
 }
 
@@ -231,7 +231,6 @@ play(const Inst *in, int mode, const char *world)
 static void
 set(const Inst *in, const Setting *s, const char *val)
 {
-	const char *on = NULL;
 	size_t i;
 
 	if (s->number && val && *val && (strspn(val, "0123456789") != strlen(val) || strlen(val) > 7 || !atoi(val)))
@@ -241,8 +240,8 @@ set(const Inst *in, const Setting *s, const char *val)
 		return;
 	for (i = 0; i < LEN(settings); i++)
 		if (streq(settings[i].flag, s->flag) && instget(in, settings[i].key))
-			on = "true";
-	instset(in, s->flag, on);
+			break;
+	instset(in, s->flag, i < LEN(settings) ? "true" : NULL);
 }
 
 static const char *

@@ -31,13 +31,13 @@ tick(void *data, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_
 	return cancelled |= progress && progress(what, done, total);
 }
 
+/* set up a new handle, or c again, which keeps its connections open */
 static CURL *
-newcurl(const char *url, FILE *f)
+newcurl(CURL *c, const char *url, FILE *f)
 {
-	CURL *c = curl_easy_init();
-
-	if (!c || !f)
+	if (!f || (!c && !(c = curl_easy_init())))
 		err("out of memory");
+	curl_easy_reset(c);
 	curl_easy_setopt(c, CURLOPT_URL, url);
 	curl_easy_setopt(c, CURLOPT_WRITEDATA, f);
 	curl_easy_setopt(c, CURLOPT_USERAGENT, useragent);
@@ -56,14 +56,15 @@ newcurl(const char *url, FILE *f)
 char *
 http(const char *url, const char **hdrs, const char *post, long *status)
 {
+	static CURL *c;
 	struct curl_slist *sl = NULL;
 	char *buf = NULL, *body;
 	size_t n = 0;
 	FILE *f = open_memstream(&buf, &n);
-	CURL *c = newcurl(url, f);
 	CURLcode r;
 	long code = 0;
 
+	c = newcurl(c, url, f);
 	what = url;
 	files = cancelled = 0;
 	for (; hdrs && *hdrs; hdrs++)
@@ -73,7 +74,6 @@ http(const char *url, const char **hdrs, const char *post, long *status)
 		curl_easy_setopt(c, CURLOPT_POSTFIELDS, post);
 	r = curl_easy_perform(c);
 	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-	curl_easy_cleanup(c);
 	curl_slist_free_all(sl);
 	fclose(f);
 	body = r == CURLE_OK ? substrdup(buf, n) : NULL;
@@ -153,7 +153,7 @@ start(CURLM *m, Dl *d)
 	mkparent(part);
 	if (!(d->fp = fopen(part, "wb")))
 		syserr(part);
-	d->easy = newcurl(d->url, d->fp);
+	d->easy = newcurl(NULL, d->url, d->fp);
 	curl_easy_setopt(d->easy, CURLOPT_FAILONERROR, 1L);
 	curl_easy_setopt(d->easy, CURLOPT_PRIVATE, d);
 	curl_multi_add_handle(m, d->easy);

@@ -22,13 +22,13 @@ static const struct {
 Json *
 acctload(void)
 {
-	Json *root = jload(datapath("mctui-accounts.json"));
+	Json *root = jload(datapath("mctui-accounts.json")), *accts;
 
 	if (!root)
 		return jnew(JARR, NULL);
-	if (!jget(root, "accounts"))
+	if (!(accts = jget(root, "accounts")))
 		err("invalid mctui-accounts.json");
-	return jget(root, "accounts");
+	return accts;
 }
 
 static void

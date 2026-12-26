@@ -81,10 +81,6 @@ launchargv(Strv *sv, const Inst *in, const Json *a, int mode, const char *world,
 {
 	static const char demo[] = "{\"name\": \"Player\", \"uuid\": \"00000000000000000000000000000000\"}";
 	static const char *const excl[] = { "META-INF/", NULL };
-	static const char *const nativeopts[] = {
-		"java.library.path", "jna.tmpdir", "org.lwjgl.system.SharedLibraryExtractPath",
-		"io.netty.native.workdir"
-	};
 	const char *s;
 	char *natives = strfmt("%s/natives", in->dir), *assets, *cp = "";
 	Profile p;
@@ -130,12 +126,11 @@ launchargv(Strv *sv, const Inst *in, const Json *a, int mode, const char *world,
 		strvsplit(sv, s);
 	if (p.jvmargs.n)
 		strvadd(sv, (const char **)p.jvmargs.v);
-	if (p.jarmods.n || strvhas(&p.traits, "legacyFML")) {
-		strvpush(sv, "-Dfml.ignoreInvalidMinecraftCertificates=true");
-		strvpush(sv, "-Dfml.ignorePatchDiscrepancies=true");
-	}
-	for (i = 0; i < LEN(nativeopts); i++)
-		strvpush(sv, strfmt("-D%s=%s", nativeopts[i], natives));
+	if (p.jarmods.n || strvhas(&p.traits, "legacyFML"))
+		ADD(sv, "-Dfml.ignoreInvalidMinecraftCertificates=true", "-Dfml.ignorePatchDiscrepancies=true");
+	ADD(sv, strfmt("-Djava.library.path=%s", natives), strfmt("-Djna.tmpdir=%s", natives),
+	    strfmt("-Dorg.lwjgl.system.SharedLibraryExtractPath=%s", natives),
+	    strfmt("-Dio.netty.native.workdir=%s", natives));
 	if (p.forgeinstaller) {
 		strvpush(sv, strfmt("-Dforgewrapper.librariesDir=%s", datapath("libraries")));
 		strvpush(sv, strfmt("-Dforgewrapper.installer=%s", p.forgeinstaller));
