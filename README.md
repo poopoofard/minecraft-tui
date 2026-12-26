@@ -1,0 +1,106 @@
+# minecraft-tui
+
+minecraft-tui is a minimal Minecraft launcher for the terminal. It manages
+instances, accounts, Java runtimes, mods and worlds in a Prism Launcher
+compatible data directory, is keyboard driven, and is configured by editing
+`config.h`.
+
+## Features
+
+- Instances for vanilla, Fabric, Quilt, Forge and NeoForge, with groups and
+  play time.
+- Downloads game files, libraries and assets from the meta server, with
+  optional automatic Java runtime downloads.
+- Manages mods, resource packs, shaders, worlds and screenshots per instance:
+  toggle, delete, update, add from local files or add from Modrinth.
+- Browsing and installing Modrinth modpacks, `.mrpack` import, Prism instance
+  zip import and export.
+- Microsoft device code login, offline profiles and import of valid sessions
+  from Prism Launcher.
+- Foreground launch from the command line with `-l`, plus a full-screen curses
+  interface.
+- Colours, programs and defaults set in `config.h`.
+
+## What it deliberately does not do
+
+- No CurseForge support, since it requires an API key.
+- No skins, no mod icons.
+- No themes or colours beyond `config.h`.
+- No background service, no self-updater, no telemetry.
+
+## Requirements
+
+- C compiler, `make`, `pkg-config`
+- ncursesw, libcurl, libarchive
+
+Java is optional: if no installed Java matches an instance, minecraft-tui can
+download a runtime.
+
+## Installation
+
+Edit `config.mk` to change `PREFIX` or `VERSION`, then:
+
+	make
+	make install
+
+`make` copies `config.def.h` to `config.h` if it does not exist yet.
+`make check` runs the tests, and `make uninstall` removes the binary and man
+page.
+
+## Running
+
+	minecraft-tui
+
+starts the curses interface on the instances screen. Press `?` on any screen
+for its keys. Use `-d` to select another data directory; the default is
+`$MCTUI_DIR`, or `$XDG_DATA_HOME/minecraft-tui`, or
+`~/.local/share/minecraft-tui`.
+
+To launch an instance in the foreground without curses:
+
+	minecraft-tui -l <instance> [-D | -o] [-w <world>] [-s <server>]
+
+`-L` lists instances as `id<TAB>name<TAB>mcver<TAB>loader`. See
+minecraft-tui(1) for all options.
+
+## Configuration
+
+Copy `config.def.h` to `config.h` and edit it, then rebuild. It contains the
+network URLs, download and cache limits, the Microsoft client id, default
+memory and JVM arguments, the automatic Java download switch, the opener and
+editor programs, timeout and colour table.
+
+## Sharing data with Prism Launcher
+
+	minecraft-tui -d ~/.local/share/PrismLauncher
+
+uses the same instances, libraries and assets as Prism Launcher. Accounts are
+kept in the separate file `mctui-accounts.json` in that directory; Prism's
+`accounts.json` is only read when you press `p` on the accounts screen. Do not
+run the same instance from both programs at the same time.
+
+## Microsoft login
+
+Microsoft login needs your own Azure application client id:
+
+1. Register an application at portal.azure.com (Microsoft Entra ID, App
+   registrations) for personal Microsoft accounts only.
+2. Enable "Allow public client flows".
+3. Request Minecraft API permission with the form at
+   https://aka.ms/mce-reviewappid.
+4. Set `msaclientid` in `config.h`, or export `$MCTUI_CLIENT_ID`.
+
+Until then you can import a still valid session from Prism by pressing `p` on
+the accounts screen (it lasts until token expiry, about a day), or play the
+demo with `D` on the instances screen. Offline profiles need one account which
+proved ownership first.
+
+## Credits
+
+Game metadata comes from Prism Launcher's meta server, and content from the
+Modrinth API. minecraft-tui is not affiliated with Mojang, Microsoft or Prism
+Launcher.
+
+## License
+
+MIT/X Consortium license, see LICENSE.

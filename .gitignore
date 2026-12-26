@@ -1,0 +1,7 @@
+config.h
+*.o
+minecraft-tui
+*.tar.gz
+tests/*
+!tests/*.c
+/tmp/

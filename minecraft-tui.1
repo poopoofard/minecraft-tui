@@ -1,0 +1,436 @@
+.TH MINECRAFT-TUI 1 minecraft\-tui\-VERSION
+.SH NAME
+minecraft-tui \- minimal Minecraft launcher
+.SH SYNOPSIS
+.B minecraft-tui
+.RB [ \-d
+.IR datadir ]
+.RB [ \-v ]
+.br
+.B minecraft-tui
+.RB [ \-d
+.IR datadir ]
+.B \-l
+.IR instance
+.RB [ \-D " | " \-o ]
+.RB [ \-w
+.IR world ]
+.RB [ \-s
+.IR server ]
+.br
+.B minecraft-tui
+.RB [ \-d
+.IR datadir ]
+.B \-L
+.SH DESCRIPTION
+minecraft-tui is a minimal launcher for Minecraft with a curses interface.
+It keeps instances, libraries, assets and Java runtimes in a data directory
+laid out like Prism Launcher's, and keeps its accounts in
+.I mctui-accounts.json
+in that directory. Without options it starts on the instances screen; press
+.B ?
+in any list to show its keys.
+.PP
+Lists move with the arrow keys or
+.BR j " and " k ,
+scroll with Page Up and Page Down, jump with
+.BR g " and " G ,
+and search with
+.B /
+and
+.BR n .
+In menus,
+.B Enter
+selects and
+.BR h ", " q " or " Esc
+cancels; prompts accept with Enter and cancel with Esc. Confirmations are
+.BR y/N .
+.SH OPTIONS
+.TP
+.BI \-d " datadir"
+Use
+.I datadir
+as the data directory instead of the default (see FILES).
+.TP
+.B \-v
+Print the version as
+.I minecraft-tui-<version>
+to standard output and exit.
+.TP
+.BI \-l " instance"
+Launch
+.I instance
+in the foreground without curses. The argument is an instance id or, if
+none matches, an exact instance name. Progress is printed on standard error
+if it is a terminal.
+.TP
+.B \-D
+Play the demo; no account is needed. Only with
+.BR \-l ,
+and not together with
+.BR \-o .
+.TP
+.B \-o
+Launch offline with the active account. Only with
+.BR \-l ,
+and not together with
+.BR \-D .
+.TP
+.BI \-w " world"
+Quick-play the singleplayer world
+.IR world .
+Only with
+.BR \-l .
+.TP
+.BI \-s " server"
+Join
+.IR host [ :port ]
+directly. Only with
+.BR \-l .
+.TP
+.B \-L
+List instances and exit, one per line, as instance id, name, Minecraft
+version and loader component id separated by tabs. Unset fields are empty.
+.SH INSTANCES
+The main screen lists instances in groups with their Minecraft version,
+loader and play time; an Ungrouped header appears when other groups exist.
+Running instances are shown in the good colour as
+.BR running .
+The status bar shows the active account name or
+.BR "no account" .
+.TP
+.B Enter
+Launch the selected instance online with the active account. If its token
+cannot be refreshed, offer to launch offline instead. With no account,
+explain that
+.B A
+opens the accounts screen and
+.B D
+plays the demo.
+.TP
+.B O
+Launch the selected instance offline with the active account.
+.TP
+.B D
+Play the selected instance in demo mode.
+.TP
+.B K
+Kill the selected running instance after confirmation.
+.TP
+.BR l ", " Right
+Open the instance screen.
+.TP
+.B a
+Create an instance: choose a Minecraft version (releases only; press
+.B s
+to include snapshots and older versions), a loader (Vanilla, Fabric, Quilt,
+Forge or NeoForge) and, for a loader, its version (recommended preselected,
+else newest), then a name, defaulting to the Minecraft version and loader
+name.
+.TP
+.B i
+Import a Modrinth
+.B .mrpack
+or a Prism Launcher instance
+.B .zip
+by path; the suffix selects the importer and a leading
+.B \(ti
+is expanded.
+.TP
+.B b
+Browse Modrinth modpacks: search, choose a modpack and a version, and install
+it as a new instance. In the hits list,
+.B >
+loads the next page.
+.TP
+.B r
+Rename the selected instance.
+.TP
+.B m
+Move the selected instance to a group; an empty group removes it.
+.TP
+.B c
+Copy the selected instance after prompting for a name.
+.TP
+.B d
+Delete the selected instance after confirmation. Running instances are
+not deleted.
+.TP
+.B x
+Export the selected instance as a Prism Launcher zip; the prompt defaults to
+.IR \(ti /<name>.zip .
+If the file exists, ask before overwriting it.
+.TP
+.B o
+Open the selected instance's directory with the opener.
+.TP
+.B L
+Show the instance's
+.B mctui.log
+in a pager.
+.TP
+.B A
+Open the accounts screen.
+.TP
+.B J
+Open the Java screen.
+.TP
+.B ?
+Show help.
+.TP
+.B q
+Quit. Running games keep running.
+.SH INSTANCE
+The instance screen has six tabs, switched with Tab, Shift-Tab or
+.BR 1 " to " 6 :
+Mods, Resource packs, Shaders, Worlds, Screenshots and Settings. The current
+tab is shown in brackets in the title.
+.BR h ", " q " or " Esc
+returns to the instances screen.
+.SS Content tabs
+The first five tabs show the corresponding directory of the instance. On a
+vanilla instance, adding mods is refused until a loader is set.
+.TP
+.B Space
+Enable or disable the selected mod, resource pack or shader (first three
+tabs only).
+.TP
+.B d
+Delete the selected entry after confirmation.
+.TP
+.B a
+On the Mods, Resource packs and Shaders tabs, add from Modrinth: search,
+choose a hit and then a version to install. Hits show title and downloads,
+with the description in the help bar, filtered by the instance's Minecraft
+version and, for mods, loader. In the hits list,
+.B >
+loads the next page. Adding a mod installs its required dependencies too.
+.TP
+.B f
+Add a local file by path, expanding a leading
+.BR \(ti ;
+for worlds, a directory or zip is accepted.
+.TP
+.B u
+Update all recorded Modrinth projects of the tab to their newest compatible
+versions (first three tabs only).
+.TP
+.B o
+Open the tab's directory with the opener, creating it if needed.
+.TP
+.B Enter
+On a world, launch the instance into that world. On a screenshot, open it
+with the opener.
+.SS Settings
+Unset settings are shown dim as
+.BR "default (value)" ,
+for example
+.BR "default (4096)" .
+.TP
+.B Enter
+Edit the selected setting.
+.TP
+.B d
+Reset the selected setting to its default. Name, Minecraft version and Loader
+cannot be reset.
+.PP
+The rows are Name, Group, Minecraft version, Loader, Java path, Min memory,
+Max memory, JVM arguments, Window width, Window height, Join server,
+Pre-launch command, Wrapper command, Post-exit command and Notes. The Loader
+row includes its version. The Java path row offers Automatic, the installed
+runtimes and a custom path. Memory is in MiB and window dimensions are in
+pixels. Changing the Minecraft version or Loader uses the same pickers as
+creating an instance, including the loader version. Notes opens the
+configured editor on a temporary file in
+.IR datadir .
+.PP
+Setting a row also sets the matching Prism override in
+.IR instance.cfg :
+Java path sets
+.B JavaPath
+and
+.BR OverrideJavaLocation ;
+the memory rows set
+.B MinMemAlloc
+and
+.B MaxMemAlloc
+with
+.BR OverrideMemory ,
+filling an unset value from
+.BR config.h ;
+JVM arguments set
+.B JvmArgs
+and
+.BR OverrideJavaArgs ;
+the window rows set
+.B MinecraftWinWidth
+and
+.B MinecraftWinHeight
+with
+.BR OverrideWindow ,
+defaulting an unset value to 854 or 480; the command rows set
+.BR PreLaunchCommand ,
+.B WrapperCommand
+or
+.B PostExitCommand
+with
+.BR OverrideCommands ;
+Join server sets
+.B JoinServerOnLaunchAddress
+and
+.BR JoinServerOnLaunch .
+Numbers are validated.
+.SH ACCOUNTS
+The active account is marked with
+.BR * .
+.BR h ", " q " or " Esc
+returns to the instances screen.
+.TP
+.B Enter
+Activate the selected account.
+.TP
+.B a
+Add a Microsoft account with the device code flow; needs
+.B msaclientid
+or
+.BR $MCTUI_CLIENT_ID .
+The URL and code are shown; press
+.B o
+to open the URL with the opener and
+.BR h ", " q " or " Esc
+to cancel. Polling stops when the account is added or the code expires.
+.TP
+.B f
+Add an offline profile after prompting for a name. Like Prism Launcher, this
+is refused until the list contains an account that proved game ownership.
+.TP
+.B p
+Import unexpired sessions from Prism Launcher's
+.BR accounts.json .
+.TP
+.B d
+Delete the selected account after confirmation.
+.SH JAVA
+The Java screen lists the path and version of installed Java binaries found
+in
+.BR $JAVA_HOME ,
+.BR $PATH ,
+.IR /usr/lib/jvm ,
+.IR \(ti/.jdks ,
+.IR \(ti/.sdkman
+and
+.IR datadir /java .
+.BR h ", " q " or " Esc
+returns to the instances screen.
+.TP
+.B d
+Delete the selected runtime after confirmation, if it is below
+.IR datadir/java ;
+other runtimes are refused.
+.TP
+.B i
+Prompt for a major version and install that runtime from the meta server
+into
+.IR datadir/java .
+.SH FILES
+.TP
+.I datadir
+Default:
+.BR $MCTUI_DIR ,
+else
+.BR $XDG_DATA_HOME /minecraft-tui ,
+else
+.IR \(ti /.local/share/minecraft-tui .
+.TP
+.I datadir/instances/\fIid\fR
+Instance directory with
+.BR instance.cfg " and " mmc-pack.json ,
+the game directory
+.B minecraft
+or
+.BR .minecraft ,
+the last game output in
+.BR mctui.log ,
+installed Modrinth content in
+.BR mctui-mods.json ,
+and the running lock in
+.BR mctui.pid .
+.TP
+.I datadir/mctui-accounts.json
+Accounts, mode 0600.
+.TP
+.I datadir/instgroups.json
+Instance groups.
+.TP
+.I datadir/java
+Runtimes installed by minecraft-tui.
+.TP
+.I accounts.json
+Prism Launcher's account file, at
+.I $XDG_DATA_HOME/PrismLauncher/accounts.json
+or
+.IR \(ti /.local/share/PrismLauncher/accounts.json
+when
+.B XDG_DATA_HOME
+is unset. Read only by the import key on the accounts screen and never
+written by minecraft-tui.
+.PP
+Libraries and assets use the Prism Launcher layout.
+.SH ENVIRONMENT
+.TP
+.B MCTUI_DIR
+Default data directory when
+.B \-d
+is not given.
+.TP
+.B MCTUI_CLIENT_ID
+Overrides
+.B msaclientid
+from
+.BR config.h .
+.TP
+.B XDG_DATA_HOME
+Base for the default data directory and for finding Prism Launcher's
+accounts file.
+.TP
+.B EDITOR
+Editor for Notes; the editor from
+.B config.h
+is used when unset. May contain arguments.
+.TP
+.B JAVA_HOME " and " PATH
+Searched for Java installations.
+.TP
+.B HOME
+Used for
+.B \(ti
+expansion, the default data directory and Prism Launcher's accounts file
+when
+.B XDG_DATA_HOME
+is unset.
+.SH CONFIGURATION
+minecraft-tui is configured in
+.BR config.h ,
+which is created from
+.B config.def.h
+on the first build and compiled in. It sets the network URLs, parallel
+download limit and metadata cache age, the Microsoft client id, default
+memory limits and JVM arguments, automatic Java runtime download, the opener
+and editor programs, the refresh interval and the colour table. Rebuild after
+editing it.
+.SH NOTES
+Microsoft login needs your own Azure application client id in
+.B msaclientid
+or
+.B $MCTUI_CLIENT_ID
+and Minecraft API approval for it; see README.md for the steps. Without one,
+sessions can be imported from Prism Launcher and the demo can be played.
+.PP
+minecraft-tui is not affiliated with Mojang, Microsoft or Prism Launcher.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Error, including invalid arguments.
