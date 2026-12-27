@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 # See LICENSE file for copyright and license details.
 # Get the native libraries of the LWJGL version that Minecraft needs on OpenIndiana.
 # usage: lwjgl.sh version [outdir], minecraft-tui looks in the default outdir
@@ -6,7 +6,7 @@
 set -u
 V=$1; OUT=${2:-${XDG_DATA_HOME:-$HOME/.local/share}/minecraft-tui/lwjgl/$V}
 W=$(mktemp -d) || exit 1
-trap 'rm -r "${W:?}"' EXIT
+trap 'rm -r "${W:?}"' 0
 trap 'exit 1' INT HUP TERM
 DEST=$OUT; OUT=$W/out; mkdir "$OUT"
 finish() { # the launcher takes what is there, so only put complete results there
@@ -51,7 +51,7 @@ CF="-m64 -std=gnu11 -O2 -fPIC -pthread -DNDEBUG -D__EXTENSIONS__ -D_GNU_SOURCE -
 JF="-include $H/compat.h -DLWJGL_LINUX -DLWJGL_x64 -I$J -I$J/solaris -I$L/core/src/main/c -I$L/core/src/main/c/linux"
 fail=0
 objs() { # name flags sources...
-	local n=$1 f=$2; shift 2; mkdir -p "$W/$n"
+	n=$1 f=$2; shift 2; mkdir -p "$W/$n"
 	cat >"$W/cc" <<-EOF
 		o=$W/$n/\$(basename \$1).o
 		gcc $CF $f -c -o \$o \$1 2>\$o.err || { echo "FAILED \$1"; grep error: \$o.err; exit 1; }
@@ -59,7 +59,7 @@ objs() { # name flags sources...
 	printf '%s\n' "$@" | xargs -P 4 -n 1 sh "$W/cc" || fail=1
 }
 lib() { # name flags libs sources...
-	local n=$1 f=$2 l=$3; shift 3; objs $n "$f" "$@"
+	n=$1 f=$2 l=$3; shift 3; objs $n "$f" "$@"
 	gcc -m64 -shared -pthread -Wl,-z,defs -Wl,-h,lib$n.so -o "$OUT/lib$n.so" "$W/$n"/*.o $l 2>&1 | grep -v '^collect2' | head -15
 	[ -s "$OUT/lib$n.so" ] && echo "built lib$n.so" || { echo "NOT BUILT lib$n.so"; fail=1; }
 }
@@ -68,15 +68,24 @@ lib() { # name flags libs sources...
 if [ -d "$L/core/src/main/c/dyncall" ]; then
 	get https://dyncall.org/r1.0/dyncall-1.0.tar.gz dyncall
 	CC="-I$D/dyncall -I$D/dyncallback -I$D/dynload"
-	objs lwjgl "$CC" $(ls "$D"/dyncall/dyncall_{vector,api,callvm,callvm_base,callf,struct}.c "$D"/dyncall/dyncall_call.S \
-		"$D"/dyncallback/dyncall_{callback,thunk,alloc_wx,args}.c "$D"/dyncallback/dyncall_callback_arch.S "$D"/dynload/dynload{,_syms}.c)
+	objs lwjgl "$CC" $(ls "$D"/dyncall/dyncall_vector.c "$D"/dyncall/dyncall_api.c \
+		"$D"/dyncall/dyncall_callvm.c "$D"/dyncall/dyncall_callvm_base.c \
+		"$D"/dyncall/dyncall_callf.c "$D"/dyncall/dyncall_struct.c \
+		"$D"/dyncall/dyncall_call.S \
+		"$D"/dyncallback/dyncall_callback.c "$D"/dyncallback/dyncall_thunk.c \
+		"$D"/dyncallback/dyncall_alloc_wx.c "$D"/dyncallback/dyncall_args.c \
+		"$D"/dyncallback/dyncall_callback_arch.S \
+		"$D"/dynload/dynload.c "$D"/dynload/dynload_syms.c)
 else
 	get $GH/libffi/libffi/releases/download/v3.8.0/libffi-3.8.0.tar.gz libffi
 	(cd "$D" && CC="gcc -m64" bash ./configure --disable-shared --disable-docs --disable-dependency-tracking) >"$W/ffi.log" 2>&1
 	I=$(dirname "$(ls "$D"/*/fficonfig.h "$D"/fficonfig.h 2>/dev/null | head -1)")
 	[ -f "$I/include/ffi.h" ] || { tail "$W/ffi.log"; exit 1; }
 	CC="-DCOMPAT_FFI -DHAVE_CONFIG_H -I$I -I$I/include -I$D/include -I$D/src/x86"
-	objs lwjgl "$CC" $(ls "$D"/src/{prep_cif,types,raw_api,java_raw_api,closures,tramp}.c "$D"/src/x86/{ffi64,ffiw64}.c "$D"/src/x86/{unix64,win64}.S)
+	objs lwjgl "$CC" $(ls "$D"/src/prep_cif.c "$D"/src/types.c "$D"/src/raw_api.c \
+		"$D"/src/java_raw_api.c "$D"/src/closures.c "$D"/src/tramp.c \
+		"$D"/src/x86/ffi64.c "$D"/src/x86/ffiw64.c \
+		"$D"/src/x86/unix64.S "$D"/src/x86/win64.S)
 fi
 lib lwjgl "$JF $CC" "-lsocket" "$L"/core/src/main/c/*.c "$L"/core/src/generated/c/*.c \
 	$(ls "$L"/core/src/generated/c/linux/*.c | grep -Ev "uring|UIO")
@@ -123,8 +132,12 @@ fi
 [ -d "$L/sdl" ] && syslib libSDL3.so.0 library/sdl3
 get $GH/glfw/glfw/archive/refs/tags/3.4.tar.gz glfw; G=$D/src
 lib glfw "-D_GLFW_X11 -D_GLFW_BUILD_DLL -I$D/include" "-lm -lrt -lX11" \
-	"$G"/{context,init,input,monitor,platform,vulkan,window,egl_context,osmesa_context,null_init,null_monitor,null_window,null_joystick}.c \
-	"$G"/{posix_module,posix_time,posix_thread,posix_poll,x11_init,x11_monitor,x11_window,xkb_unicode,glx_context}.c
+	"$G"/context.c "$G"/init.c "$G"/input.c "$G"/monitor.c "$G"/platform.c \
+	"$G"/vulkan.c "$G"/window.c "$G"/egl_context.c "$G"/osmesa_context.c \
+	"$G"/null_init.c "$G"/null_monitor.c "$G"/null_window.c "$G"/null_joystick.c \
+	"$G"/posix_module.c "$G"/posix_time.c "$G"/posix_thread.c "$G"/posix_poll.c \
+	"$G"/x11_init.c "$G"/x11_monitor.c "$G"/x11_window.c "$G"/xkb_unicode.c \
+	"$G"/glx_context.c
 [ $fail = 0 ] && finish
 echo "failed, nothing was installed" >&2
 exit 1

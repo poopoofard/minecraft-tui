@@ -41,6 +41,11 @@ mkzip(const char *path, const char *name, const char *data)
 	archive_entry_free(e);
 }
 static void
+sendstr(int fd, const char *s)
+{
+	write(fd, s, strlen(s));
+}
+static void
 serve(int lfd, const char *root)
 {
 	char req[1024], *p, *e, *buf;
@@ -59,11 +64,11 @@ serve(int lfd, const char *root)
 			buf = readfile(strfmt("%s%s", root, p + 1), &len);
 		} else buf = NULL;
 		if (e && buf) {
-			dprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n"
-			           "Connection: close\r\n\r\n", len);
+			sendstr(c, strfmt("HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n"
+			                  "Connection: close\r\n\r\n", len));
 			write(c, buf, len);
 		} else {
-			dprintf(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n"
+			sendstr(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n"
 			           "Connection: close\r\n\r\n");
 		}
 		close(c);
@@ -80,7 +85,7 @@ static void cleanup(void) { if (srv) { kill(srv, SIGTERM); waitpid(srv, NULL, 0)
 int
 main(void)
 {
-	char tmpl[] = "./tmp/java-XXXXXX", base[128], prev[32] = "";
+	char tmpl[] = "./tmp/java-XXXXXX", base[128], prev[32] = "", cwd[4096];
 	const char *url;
 	char *root, *dir, *www, *fs, *buf, *p;
 	Java j;
@@ -92,7 +97,7 @@ main(void)
 	int lfd, one = 1, port;
 	size_t i, len, count;
 	mkdirs("./tmp");
-	CHECK((dir = mkdtemp(tmpl)) && (root = realpath(dir, NULL)));
+	CHECK((dir = tempdir(tmpl)) && (root = abspath(dir)));
 	tdir = root; atexit(cleanup);
 	setenv("HOME", strfmt("%s/home", root), 1);
 	setenv("XDG_DATA_HOME", strfmt("%s/xdg", root), 1);
@@ -106,9 +111,23 @@ main(void)
 	CHECK(symlink(p, buf = strfmt("%s/linkjava", root)) == 0);
 	CHECK((j = javaprobe(buf)).major == 17);
 	CHECK(probefails(strfmt("%s/missing", root)) && probefails(""));
+	mkdirs(strfmt("%s/sub/dir", dir));
+	CHECK(javaprobe(strfmt("%s/sub/dir", dir)).version == NULL);
+	CHECK(javaprobe(dir).version == NULL);
+	mkdirs(strfmt("%s/usrbin", root));
+	buf = strfmt("%s/usrbin/java", root);
+	CHECK(symlink("../jdk17/bin/java", buf) == 0 && (j = javaprobe(buf)).major == 17);
 	put(p = strfmt("%s/bin/java", strfmt("%s/script", root)),
 	    "#!/bin/sh\nprintf 'openjdk version \"21.0.5\"\\n' >&2\n");
 	CHECK(chmod(p, 0755) == 0 && (j = javaprobe(p)).major == 21);
+	dir = strfmt("%s/nojavaver", root);
+	mkdirs(strfmt("%s/bin", dir));
+	put(p = strfmt("%s/bin/java", dir),
+	    "#!/bin/sh\nprintf 'openjdk version \"22.0.1\"\\n' >&2\n");
+	CHECK(chmod(p, 0755) == 0);
+	put(strfmt("%s/release", dir), "IMPLEMENTOR=\"T\"\n");
+	j = javaprobe(p);
+	CHECK(j.major == 22 && streq(j.version, "22.0.1"));
 	for (i = 0; i < 2; i++) {
 		dir = datapath("java/testjre%d", i ? 21 : 17);
 		p = strfmt("%s/bin/java", dir);
@@ -128,6 +147,24 @@ main(void)
 	CHECK(count == 1);
 	j = javafind(jparse("[21, 17]"));
 	CHECK(streq(j.path, datapath("java/testjre21/bin/java")));
+	CHECK(getcwd(cwd, sizeof cwd));
+	CHECK(chdir(strfmt("%s/script/bin", root)) == 0);
+	CHECK(setenv("PATH", ":", 1) == 0);
+	js = (Javas){ 0 };
+	javalist(&js);
+	count = 0;
+	for (i = 0; i < js.n; i++)
+		if (streq(js.v[i].path, "./java") && js.v[i].major == 21)
+			count++;
+	CHECK(count == 1);
+	CHECK(chdir(cwd) == 0);
+	CHECK(unsetenv("HOME") == 0);
+	js = (Javas){ 0 };
+	javalist(&js);
+	for (i = 0; i < js.n; i++)
+		CHECK(strncmp(js.v[i].path, "/.jdks/", 7) &&
+		      strncmp(js.v[i].path, "/.sdkman/", 9));
+	CHECK(setenv("HOME", strfmt("%s/home", root), 1) == 0);
 	CHECK(setenv("PATH", "/usr/bin:/bin", 1) == 0);
 	mkdirs(strfmt("%s/www", root));
 	www = strfmt("%s/www", root);
@@ -182,7 +219,8 @@ main(void)
 	metainfo(11, "testbad11", "archive", strfmt("%s/badpath.zip", base), sha1s(buf, len));
 	put(datapath("java/testbad11/keep"), "keep");
 	CHECK(installfails(11) && strstr(errstr, "unsafe path"));
-	CHECK(exists(datapath("java/testbad11/keep")) && !exists(datapath("java/.testbad11")));
+	CHECK(exists(datapath("java/testbad11/keep")) && !exists(datapath("java/.testbad11")) &&
+	      !exists(datapath("java/.new")) && !exists(datapath("java/.download")));
 	mkdirs(strfmt("%s/badsrc/rt/bin", root));
 	CHECK(symlink("../../escape", strfmt("%s/badsrc/rt/bin/link", root)) == 0);
 	fs = strfmt("%s/badlink.zip", www);
@@ -190,7 +228,8 @@ main(void)
 	buf = readfile(fs, &len);
 	metainfo(12, "testbad12", "archive", strfmt("%s/badlink.zip", base), sha1s(buf, len));
 	CHECK(installfails(12) && strstr(errstr, "unsafe link"));
-	CHECK(!exists(datapath("java/testbad12")) && !exists(datapath("java/.testbad12")));
+	CHECK(!exists(datapath("java/testbad12")) && !exists(datapath("java/.testbad12")) &&
+	      !exists(datapath("java/.new")) && !exists(datapath("java/.download")));
 	mkdirs(strfmt("%s/zsrc/jre/bin", root));
 	put(strfmt("%s/zsrc/jre/bin/java", root), "arcjava");
 	CHECK(chmod(strfmt("%s/zsrc/jre/bin/java", root), 0755) == 0);
@@ -203,6 +242,25 @@ main(void)
 	CHECK(streq(readfile(p, NULL), "arcjava") && !exists(datapath("java/.testarc16.archive")));
 	CHECK(!exists(datapath("java/.download")) && !exists(datapath("java/.new")));
 	CHECK(stat(p, &st) == 0 && (st.st_mode & 0111));
+	mkdirs(strfmt("%s/nosrc/rt/lib", root));
+	put(strfmt("%s/nosrc/rt/lib/x", root), "x");
+	fs = strfmt("%s/nobin.zip", www);
+	zipdir(fs, strfmt("%s/nosrc", root), NULL);
+	buf = readfile(fs, &len);
+	metainfo(16, "testarc16", "archive", strfmt("%s/nobin.zip", base), sha1s(buf, len));
+	CHECK(installfails(16) && strstr(errstr, "bin/java"));
+	CHECK(exists(datapath("java/testarc16/bin/java")) &&
+	      streq(readfile(datapath("java/testarc16/bin/java"), NULL), "arcjava"));
+	CHECK(!exists(datapath("java/.new")) && !exists(datapath("java/.download")));
+	fs = strfmt("%s/testarc.zip", www);
+	buf = readfile(fs, &len);
+	metainfo(16, "testarc16", "archive", strfmt("%s/testarc.zip", base), sha1s(buf, len));
+	put(datapath("java/testarc16/old"), "old");
+	p = javainstall(16);
+	CHECK(streq(p, datapath("java/testarc16/bin/java")) &&
+	      streq(readfile(p, NULL), "arcjava"));
+	CHECK(!exists(datapath("java/testarc16/old")) && !exists(datapath("java/.old")));
+	CHECK(!exists(datapath("java/.new")) && !exists(datapath("java/.download")));
 #endif
 	CHECK(kill(pid, SIGTERM) == 0 && waitpid(pid, NULL, 0) == pid && !(srv = 0));
 	return 0;

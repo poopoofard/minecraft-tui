@@ -22,12 +22,15 @@ static const struct {
 Json *
 acctload(void)
 {
-	Json *root = jload(datapath("mctui-accounts.json")), *accts;
+	Json *root = jload(datapath("mctui-accounts.json")), *accts, *a;
 
 	if (!root)
 		return jnew(JARR, NULL);
-	if (!(accts = jget(root, "accounts")))
+	if (!(accts = jget(root, "accounts")) || accts->type != JARR)
 		err("invalid mctui-accounts.json");
+	jforeach(a, accts)
+		if (a->type != JOBJ)
+			err("invalid mctui-accounts.json");
 	return accts;
 }
 
@@ -55,7 +58,16 @@ void
 acctactivate(Json *accts, const Json *active)
 {
 	Json *a;
+	int found = 0;
 
+	if (active)
+		jforeach(a, accts)
+			if (a == active) {
+				found = 1;
+				break;
+			}
+	if (!found)
+		active = accts->child;
 	jforeach(a, accts)
 		jset(a, "active", jnew(JLIT, a == active ? "true" : "false"));
 	save(accts);
@@ -66,10 +78,11 @@ acctremove(Json *accts, const Json *a)
 {
 	Json **p = &accts->child;
 
-	while (*p != a)
+	while (*p && *p != a)
 		p = &(*p)->next;
-	*p = a->next;
-	acctactivate(accts, acctactive(accts) ? acctactive(accts) : accts->child);
+	if (*p)
+		*p = a->next;
+	acctactivate(accts, acctactive(accts));
 }
 
 static int
@@ -156,6 +169,18 @@ clientid(void)
 	return urlencode(id);
 }
 
+/* a login server reply; HTML or anything but JSON is an error with the status */
+static const Json *
+jsonreply(const char *url, char *s, long code)
+{
+	if (!*s)
+		return jparse("{}");
+	s += strspn(s, " \t\r\n");
+	if (*s != '{')
+		err("%s: HTTP %ld: reply is not JSON", url, code);
+	return jparse(s);
+}
+
 /* the reply; without st anything but 200 is an error. body is JSON if it starts with {, or a form */
 static const Json *
 post(const char *url, const char *body, long *st)
@@ -171,7 +196,7 @@ post(const char *url, const char *body, long *st)
 		*st = code;
 	else if (code != 200)
 		err("%s: HTTP %ld", url, code);
-	return jparse(*s ? s : "{}");
+	return jsonreply(url, s, code);
 }
 
 /* a member the reply cannot do without */
@@ -190,27 +215,36 @@ static const Json *
 minecraft(const Json *msa)
 {
 	const Json *j, *xui;
+	Json *b, *p;
 	const char *uhs;
 	long st;
 	size_t i;
 
-	j = post("https://user.auth.xboxlive.com/user/authenticate",
-	         strfmt("{\"Properties\": {\"AuthMethod\": \"RPS\", \"SiteName\": \"user.auth.xboxlive.com\", "
-	                "\"RpsTicket\": \"d=%s\"}, \"RelyingParty\": \"http://auth.xboxlive.com\", "
-	                "\"TokenType\": \"JWT\"}", need(msa, "access_token")), NULL);
+	b = jnew(JOBJ, NULL);
+	p = jset(b, "Properties", jnew(JOBJ, NULL));
+	jsets(p, "AuthMethod", "RPS");
+	jsets(p, "SiteName", "user.auth.xboxlive.com");
+	jsets(p, "RpsTicket", strfmt("d=%s", need(msa, "access_token")));
+	jsets(b, "RelyingParty", "http://auth.xboxlive.com");
+	jsets(b, "TokenType", "JWT");
+	j = post("https://user.auth.xboxlive.com/user/authenticate", jdump(b), NULL);
 	xui = jget(jget(j, "DisplayClaims"), "xui");
 	uhs = need(xui ? xui->child : NULL, "uhs");
-	j = post("https://xsts.auth.xboxlive.com/xsts/authorize",
-	         strfmt("{\"Properties\": {\"SandboxId\": \"RETAIL\", \"UserTokens\": [\"%s\"]}, "
-	                "\"RelyingParty\": \"rp://api.minecraftservices.com/\", \"TokenType\": \"JWT\"}",
-	                need(j, "Token")), &st);
+	b = jnew(JOBJ, NULL);
+	p = jset(b, "Properties", jnew(JOBJ, NULL));
+	jsets(p, "SandboxId", "RETAIL");
+	jadd(jset(p, "UserTokens", jnew(JARR, NULL)), jnew(JSTR, need(j, "Token")));
+	jsets(b, "RelyingParty", "rp://api.minecraftservices.com/");
+	jsets(b, "TokenType", "JWT");
+	j = post("https://xsts.auth.xboxlive.com/xsts/authorize", jdump(b), &st);
 	for (i = 0; i < LEN(xerrs); i++)
 		if ((long)jnum(j, "XErr") == xerrs[i].code)
 			err("%s", xerrs[i].msg);
 	if (st != 200)
 		err("Xbox Live refused this account (HTTP %ld, XErr %.0f)", st, jnum(j, "XErr"));
-	j = post(SERVICES "authentication/login_with_xbox",
-	         strfmt("{\"identityToken\": \"XBL3.0 x=%s;%s\"}", uhs, need(j, "Token")), &st);
+	b = jnew(JOBJ, NULL);
+	jsets(b, "identityToken", strfmt("XBL3.0 x=%s;%s", uhs, need(j, "Token")));
+	j = post(SERVICES "authentication/login_with_xbox", jdump(b), &st);
 	if (st == 403)
 		err("this client id is not approved by Mojang for the Minecraft API, see README");
 	if (st != 200)
@@ -232,12 +266,22 @@ msabegin(Devcode *dc)
 	dc->expires = (time_t)(time(NULL) + jnum(j, "expires_in"));
 }
 
+static const Json *pollreply;
+static long pollst;
+
+static void
+polltoken(void *arg)
+{
+	pollreply = post(LOGIN "token", arg, &pollst);
+}
+
 int
 msapoll(Devcode *dc, Json *accts)
 {
 	const Json *msa, *mc, *prof;
 	const char *e;
 	Json *a;
+	char *s;
 	long st;
 
 	if (time(NULL) >= dc->expires)
@@ -245,18 +289,30 @@ msapoll(Devcode *dc, Json *accts)
 	if (time(NULL) < dc->next)
 		return 1;
 	dc->next = time(NULL) + dc->interval;
-	msa = post(LOGIN "token", strfmt("grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Adevice_code"
-	                                 "&client_id=%s&device_code=%s", clientid(), urlencode(dc->devicecode)), &st);
+	pollst = -1;
+	if (try(polltoken, strfmt("grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Adevice_code"
+	                          "&client_id=%s&device_code=%s", clientid(), urlencode(dc->devicecode))) < 0) {
+		if (pollst >= 0 || !strcmp(errstr, "cancelled"))
+			err("%s", errstr);
+		dc->interval *= 2;
+		dc->next = time(NULL) + dc->interval;
+		return 1;
+	}
+	msa = pollreply;
+	st = pollst;
 	e = jstr(msa, "error");
-	if (streq(e, "slow_down"))
+	if (streq(e, "slow_down")) {
 		dc->interval += 5;
+		dc->next = time(NULL) + dc->interval;
+	}
 	if (streq(e, "slow_down") || streq(e, "authorization_pending"))
 		return 1;
 	if (st != 200)
 		err("Microsoft login failed: %s", e ? e : strfmt("HTTP %ld", st));
 	mc = minecraft(msa);
-	prof = jparse(http(SERVICES "minecraft/profile", (const char *[]){
-		strfmt("Authorization: Bearer %s", jstr(mc, "access_token")), NULL }, NULL, &st));
+	s = http(SERVICES "minecraft/profile", (const char *[]){
+		strfmt("Authorization: Bearer %s", jstr(mc, "access_token")), NULL }, NULL, &st);
+	prof = jsonreply(SERVICES "minecraft/profile", s, st);
 	if (st == 404)
 		err("this Microsoft account does not own Minecraft");
 	a = put(accts, "MSA", need(prof, "id"), need(prof, "name"));

@@ -12,7 +12,8 @@ compatible data directory, is keyboard driven, and is configured by editing
 - Downloads game files, libraries and assets from the meta server, with
   optional automatic Java runtime downloads.
 - Manages mods, resource packs, shaders, worlds and screenshots per instance:
-  toggle, delete, update, add from local files or add from Modrinth.
+  add local files, delete, and for mods, resource packs and shaders enable
+  or disable, update and add from Modrinth.
 - Browsing and installing Modrinth modpacks, `.mrpack` import, Prism instance
   zip import and export.
 - Microsoft device code login, offline profiles and import of valid sessions
@@ -30,9 +31,13 @@ compatible data directory, is keyboard driven, and is configured by editing
 
 ## Requirements
 
-- C compiler, `make`, `pkg-config`
+- C99 compiler, `make`, `pkg-config`
 - ncursesw, libcurl, libarchive, OpenSSL libcrypto
-- at run time `cp`, `rm` and, for logs and notes, a pager and an editor
+- at run time `cp`, `rm`, `sh`, the configured opener, and for logs and
+  notes a pager and an editor
+
+The code is C99 and uses only POSIX.1-2001 (XSI), apart from ncurses,
+libcurl, libarchive and libcrypto.
 
 Java is optional: if no installed Java matches an instance, minecraft-tui can
 download a runtime.
@@ -68,10 +73,12 @@ depends on the version of Minecraft:
 | 26.1 - 26.2      | `runtime/java/openjdk25` | 3.4.1 |
 | 26.3 - 26.4.1    | `runtime/java/openjdk25` | 3.4.3 |
 
-For 26.4:
+For 26.1 and newer:
 
 	pkg install runtime/java/openjdk25 library/sdl3 developer/build/cmake developer/build/ninja
-	contrib/openindiana/lwjgl.sh 3.4.3
+
+then run `contrib/openindiana/lwjgl.sh` with the LWJGL version from the
+table (3.4.1 for 26.1 - 26.2, 3.4.3 for 26.3 - 26.4.1).
 
 The others only need the Java package and the script with their LWJGL version.
 LWJGL 3 is built with the headers of `runtime/java/openjdk21` or newer. The
@@ -84,10 +91,10 @@ video settings.
 
 	pkg install pkgconf curl
 
-then uncomment the FreeBSD lines at the end of `config.mk` and build as above.
-`make check` also needs the packages `gmake` and `gcc`: `gmake check CC=gcc`. Java
-runtimes are not downloaded there, install the one your version of Minecraft
-needs; 1.13 does not work:
+then uncomment the FreeBSD lines at the end of `config.mk` and build as above;
+the base system `make` and `cc` are enough for `make check`. Java runtimes are
+not downloaded there, install the one your version of Minecraft needs; 1.13
+does not work:
 
 | Minecraft        | Java        | LWJGL |
 |------------------|-------------|-------|
@@ -138,7 +145,8 @@ minecraft-tui(1) for all options.
 Copy `config.def.h` to `config.h` and edit it, then rebuild. It contains the
 network URLs, download and cache limits, the Microsoft client id, default
 memory and JVM arguments, the automatic Java download switch, the opener,
-editor and pager programs, timeout and colour table.
+editor and pager programs, the UI refresh and kill timeouts and the colour
+table.
 
 ## Sharing data with Prism Launcher
 

@@ -2,8 +2,18 @@
 #include "test.h"
 #include <archive.h>
 #include <archive_entry.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
-const char *__asan_default_options(void) { return "detect_leaks=0:detect_stack_use_after_return=0"; }
+
+static void
+failmerge(const char *out, const char *a, const char *b)
+{
+	char *srcs[] = { (char *)a, (char *)b, NULL };
+
+	TRY(zipmerge(out, srcs));
+	CHECK(failed);
+}
 
 static void
 eq(const char *path, const char *want)
@@ -19,6 +29,43 @@ ziphas(const char *arc, const char *name, const char *want)
 	char *s = zipread(arc, name);
 
 	CHECK(want ? s && !strcmp(s, want) : !s);
+}
+
+static void
+testatomic(const char *d)
+{
+	char *sdir = strfmt("%s/atomic_src", d), *adir = strfmt("%s/atomic_out", d);
+	char *zip = strfmt("%s/out.zip", adir);
+	char big[8192];
+	Strv left = { 0 };
+	struct rlimit rl, oldlim;
+	void (*oldsig)(int);
+	unsigned x = 1;
+	size_t i;
+
+	mkdirs(sdir);
+	mkdirs(adir);
+	writefile(strfmt("%s/a.txt", sdir), "old", 3, 0644);
+	zipdir(zip, sdir, NULL);
+	writefile(strfmt("%s/a.txt", sdir), "new", 3, 0644);
+	for (i = 0; i < sizeof big; i++) {
+		x = x * 1103515245u + 12345u;
+		big[i] = (char)(x >> 16);
+	}
+	writefile(strfmt("%s/big.bin", sdir), big, sizeof big, 0644);
+	CHECK(getrlimit(RLIMIT_FSIZE, &oldlim) == 0);
+	rl = oldlim;
+	rl.rlim_cur = 256;
+	oldsig = signal(SIGXFSZ, SIG_IGN);
+	CHECK(setrlimit(RLIMIT_FSIZE, &rl) == 0);
+	TRY(zipdir(zip, sdir, NULL));
+	CHECK(setrlimit(RLIMIT_FSIZE, &oldlim) == 0);
+	signal(SIGXFSZ, oldsig);
+	CHECK(failed);
+	ziphas(zip, "a.txt", "old");
+	ziphas(zip, "big.bin", NULL);
+	listdir(&left, adir);
+	CHECK(left.n == 1 && !strcmp(left.v[0], "out.zip"));
 }
 
 static void
@@ -89,7 +136,7 @@ main(void)
 	int bad, esc;
 
 	mkdirs("tmp");
-	CHECK((d = mkdtemp(tmpl)));
+	CHECK((d = tempdir(tmpl)));
 	src = strfmt("%s/src", d);
 	writefile(strfmt("%s/pre/a.txt", src), "hello", 5, 0644);
 	writefile(strfmt("%s/pre/bin/run.sh", src), "#!/bin/sh\n", 10, 0755);
@@ -152,9 +199,22 @@ main(void)
 	add(a, "../evil", "boom", 0644, NULL, NULL);
 	add(a, "ok.txt", "ok", 0644, NULL, NULL);
 	endarc(a);
-	CHECK(FAILS(unzip(p, strfmt("%s/eout", d), "", NULL, 0)));
+	a = mkarc(strfmt("%s/fifo.tar", d), 1);
+	{
+		struct archive_entry *fe = archive_entry_new();
+
+		archive_entry_set_pathname(fe, "instance.cfg");
+		archive_entry_set_filetype(fe, AE_IFIFO);
+		archive_entry_set_perm(fe, 0644);
+		CHECK(archive_write_header(a, fe) == ARCHIVE_OK);
+		archive_entry_free(fe);
+	}
+	endarc(a);
+	TRY(unzip(strfmt("%s/fifo.tar", d), strfmt("%s/fout", d), "", NULL, 0));
+	CHECK(failed && strstr(errstr, "special file") && !exists(strfmt("%s/fout/instance.cfg", d)));
+	TRY(unzip(p, strfmt("%s/eout", d), "", NULL, 0)); CHECK(failed);
 	CHECK(*errstr && !exists(strfmt("%s/evil", d)));
-	CHECK(FAILS(zipread(p, "ok.txt")));
+	TRY(zipread(p, "ok.txt")); CHECK(failed);
 
 	p = strfmt("%s/symesc.tar", d);
 	a = mkarc(p, 1);
@@ -162,7 +222,7 @@ main(void)
 	add(a, "link", NULL, 0777, "../../outside", NULL);
 	endarc(a);
 	out = strfmt("%s/sout", d);
-	CHECK(FAILS(unzip(p, out, "", NULL, 0)));
+	TRY(unzip(p, out, "", NULL, 0)); CHECK(failed);
 	CHECK(lstat(strfmt("%s/link", out), &st) < 0);
 
 	p = strfmt("%s/hlesc.tar", d);
@@ -171,7 +231,7 @@ main(void)
 	add(a, "hl", NULL, 0644, NULL, "../../outside");
 	endarc(a);
 	out = strfmt("%s/hlout", d);
-	CHECK(FAILS(unzip(p, out, "", NULL, 0)));
+	TRY(unzip(p, out, "", NULL, 0)); CHECK(failed);
 	CHECK(lstat(strfmt("%s/hl", out), &st) < 0);
 
 	p = strfmt("%s/outside", d);
@@ -183,7 +243,7 @@ main(void)
 	a = mkarc(zip, 0);
 	add(a, "esc/evil.txt", "bad", 0644, NULL, NULL);
 	endarc(a);
-	esc = FAILS(unzip(zip, out, "", NULL, 0)) && !exists(strfmt("%s/evil.txt", p));
+	TRY(unzip(zip, out, "", NULL, 0)); esc = failed && !exists(strfmt("%s/evil.txt", p));
 
 	out = strfmt("%s/realdst", d);
 	mkdirs(out);
@@ -230,6 +290,50 @@ main(void)
 	writefile(strfmt("%s/f", a1), "x", 1, 0644);
 	zipdir(mout, a1, NULL);
 	ziphas(mout, "f", "x");
+	testatomic(d);
+
+	/* the archive and its temporary file are never included */
+	{
+		char *sdir = strfmt("%s/selfdir", d), *sout = strfmt("%s/selfout", d);
+		Strv names = { 0 };
+
+		mkdirs(sdir);
+		writefile(strfmt("%s/a.txt", sdir), "one", 3, 0644);
+		zip = strfmt("%s/self.zip", sdir);
+		zipdir(zip, sdir, NULL);
+		ziphas(zip, "a.txt", "one");
+		writefile(strfmt("%s/a.txt", sdir), "two", 3, 0644);
+		zipdir(zip, sdir, NULL);
+		ziphas(zip, "a.txt", "two");
+		unzip(zip, sout, "", NULL, 0);
+		listdir(&names, sout);
+		CHECK(names.n == 1 && !strcmp(names.v[0], "a.txt"));
+	}
+
+	/* regular files are streamed in blocks, not read all at once */
+	{
+		size_t biglen = 200000, i;
+		char *big = xcalloc(biglen, 1), *got, *bdir = strfmt("%s/bigdir", d);
+
+		for (i = 0; i < biglen; i++)
+			big[i] = (char)('a' + i % 26);
+		mkdirs(bdir);
+		writefile(strfmt("%s/big", bdir), big, biglen, 0644);
+		writefile(strfmt("%s/empty", bdir), "", 0, 0644);
+		zip = strfmt("%s/big.zip", d);
+		zipdir(zip, bdir, NULL);
+		got = zipread(zip, "big");
+		CHECK(got && strlen(got) == biglen && !memcmp(got, big, biglen));
+		ziphas(zip, "empty", "");
+	}
+
+	/* a failed merge keeps its output and removes the temporary directory */
+	p = strfmt("%s/bad.zip", d);
+	writefile(p, "not a zip", 9, 0644);
+	failmerge(mout, z1, p);
+	CHECK(!exists(strfmt("%s.tmp", mout)));
+	ziphas(mout, "f", "x");
+	ziphas(mout, "a.txt", NULL);
 
 	out = strfmt("%s/out3", d);
 	unzip(strfmt("%s/out.zip", d), out, "pre/", excl2, 0);

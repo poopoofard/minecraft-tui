@@ -34,10 +34,14 @@ loaderby(const char *s)
 static char *
 newid(const char *name)
 {
-	char *base = substrdup(name, MIN(strlen(name), 200)), *p, *id;
+	size_t n = MIN(strlen(name), 200);
+	char *base, *p, *id;
 	struct stat st;
 	int i;
 
+	while (n && ((unsigned char)name[n] & 0xc0) == 0x80)
+		n--;
+	base = substrdup(name, n);
 	if (!*name)
 		err("it needs a name");
 	for (p = base; *p; p++)
@@ -68,19 +72,20 @@ cfgfind(char *l, const char *key, char **end)
 }
 
 /* files are written by QSettings: "..." around values with special characters, \x41 escapes */
-char *
-instget(const Inst *in, const char *key)
+static char *
+cfgget(char *s, const char *key)
 {
 	static const char esc[] = "nrtabfv", chr[] = "\n\r\t\a\b\f\v";
-	char *s = readfile(strfmt("%s/instance.cfg", in->dir), NULL), *end, *out, *o;
+	char *end, *out, *o, saved;
 	const char *p;
 	unsigned cp, hi = 0;
 	int n;
 
 	if (!s || !(s = cfgfind(s, key, &end)))
 		return NULL;
-	while (strchr(" \t\r\n", end[-1]))
+	while (end > s && strchr(" \t\r\n", end[-1]))
 		end--;
+	saved = *end;
 	*end = '\0';
 	s = strchr(s, '=') + 1;
 	for (out = o = xstrdup(s += strspn(s, " \t")); *s; s++) {
@@ -100,7 +105,14 @@ instget(const Inst *in, const char *key)
 		}
 	}
 	*o = '\0';
+	*end = saved;
 	return *out ? out : NULL;
+}
+
+char *
+instget(const Inst *in, const char *key)
+{
+	return cfgget(readfile(strfmt("%s/instance.cfg", in->dir), NULL), key);
 }
 
 int
@@ -132,10 +144,10 @@ instset(const Inst *in, const char *key, const char *val)
 static Json *
 loadgroups(void)
 {
-	Json *root = jloadobj(datapath("instgroups.json"));
+	Json *root = jloadobj(datapath("instgroups.json")), *gs;
 
 	jsets(root, "formatVersion", "1");
-	if (!jget(root, "groups"))
+	if (!(gs = jget(root, "groups")) || gs->type != JOBJ)
 		jset(root, "groups", jnew(JOBJ, NULL));
 	return root;
 }
@@ -146,18 +158,23 @@ ungroup(Json *root, const char *id)
 {
 	Json *gs = jget(root, "groups"), *g, *list, **p;
 	const char *group = NULL;
+	int removed;
 
 	jforeach(g, gs) {
-		if (!(list = jget(g, "instances")))
+		if (!(list = jget(g, "instances")) || list->type != JARR)
 			continue;
-		for (p = &list->child; *p && !streq((*p)->str, id);)
-			p = &(*p)->next;
-		if (!*p)
-			continue;
-		group = g->key;
-		*p = (*p)->next;
-		if (!list->child)
-			jset(gs, group, NULL);
+		for (removed = 0, p = &list->child; *p;) {
+			if (streq((*p)->str, id)) {
+				if (!group)
+					group = g->key;
+				*p = (*p)->next;
+				removed = 1;
+			} else {
+				p = &(*p)->next;
+			}
+		}
+		if (removed && !list->child)
+			jset(gs, g->key, NULL);
 	}
 	return group;
 }
@@ -167,18 +184,18 @@ static void
 load(Inst *in, const char *id, Json **groups)
 {
 	const char *uid, *ver;
-	char *s;
+	char *s, *cfg = NULL;
 	Json *c;
 
 	*in = (Inst){ .id = xstrdup(id), .name = xstrdup(id), .dir = datapath("instances/%s", id) };
-	if (!safename(id) || !exists(strfmt("%s/instance.cfg", in->dir)))
+	if (!safename(id) || !(cfg = readfile(strfmt("%s/instance.cfg", in->dir), NULL)))
 		err("%s: not an instance", id);
 	in->gamedir = strfmt("%s/.minecraft", in->dir);
 	if (!exists(in->gamedir))
 		in->gamedir = strfmt("%s/minecraft", in->dir);
-	if ((s = instget(in, "name")))
+	if ((s = cfgget(cfg, "name")))
 		in->name = s;
-	in->played = (s = instget(in, "totalTimePlayed")) ? MAX(atol(s), 0) : 0;
+	in->played = (s = cfgget(cfg, "totalTimePlayed")) ? MAX(atol(s), 0) : 0;
 	*groups = *groups ? *groups : loadgroups();
 	in->group = ungroup(*groups, id);
 	jforeach(c, jget(jload(strfmt("%s/mmc-pack.json", in->dir)), "components")) {
@@ -278,16 +295,20 @@ instsetversion(const Inst *in, const char *mcver, const Loader *loader, const ch
 void
 instcreate(Inst *in, const char *name, const char *mcver, const Loader *loader, const char *loaderver)
 {
-	char *id = newid(name);
+	char *tmp = datapath("instances/.new"), *id;
 
+	rmrf(tmp);
+	id = newid(name);
 	loadgroups(); /* an error in that file should not come halfway */
-	*in = (Inst){ .dir = datapath("instances/%s", id) };
+	*in = (Inst){ .dir = tmp };
 	mkdirs(strfmt("%s/minecraft", in->dir));
 	instsetversion(in, mcver, loader, loaderver);
 	instset(in, "ConfigVersion", "1.3");
 	instset(in, "InstanceType", "OneSix");
 	instset(in, "iconKey", "default");
 	instset(in, "name", name);
+	if (rename(tmp, datapath("instances/%s", id)) < 0)
+		syserr(tmp);
 	instload(in, id);
 }
 
@@ -298,7 +319,7 @@ instsetgroup(const Inst *in, const char *group)
 
 	ungroup(root, in->id);
 	if (group && *group) {
-		if (!(list = jget(jget(gs, group), "instances")))
+		if (!(list = jget(jget(gs, group), "instances")) || list->type != JARR)
 			list = jset(jset(gs, group, jparse("{\"hidden\": false}")), "instances", jnew(JARR, NULL));
 		jadd(list, jnew(JSTR, in->id));
 	}
@@ -309,17 +330,23 @@ void
 instcopy(const Inst *in, const char *newname)
 {
 	static const char *const keys[] = { "totalTimePlayed", "lastTimePlayed", "lastLaunchTime" };
+	char *tmp = datapath("instances/.copy"), *dir;
 	Inst new = { 0 };
 	size_t i;
 
+	rmrf(tmp);
 	new.id = newid(newname);
-	new.dir = datapath("instances/%s", new.id);
-	cprf(in->dir, new.dir);
+	new.dir = tmp;
+	cprf(abspath(in->dir), new.dir); /* it may be a symlink */
 	unlink(strfmt("%s/mctui.pid", new.dir));
 	unlink(strfmt("%s/mctui.log", new.dir));
 	for (i = 0; i < LEN(keys); i++)
 		instset(&new, keys[i], NULL);
 	instset(&new, "name", newname);
+	dir = datapath("instances/%s", new.id);
+	if (rename(tmp, dir) < 0)
+		syserr(dir);
+	new.dir = dir;
 	instsetgroup(&new, in->group);
 }
 
@@ -366,6 +393,9 @@ instimport(const char *zippath)
 	}
 	for (i = 0; i < LEN(bad); i++)
 		instset(&in, bad[i], NULL);
+	rmrf(strfmt("%s/mctui.pid", in.dir)); /* links would redirect what we write */
+	rmrf(strfmt("%s/mctui.log", in.dir));
+	rmrf(strfmt("%s/mctui.notes", in.dir));
 	if (!(name = instget(&in, "name")))
 		instset(&in, "name", name = in.dir == tmp ? "instance" : strrchr(in.dir, '/') + 1);
 	if (rename(in.dir, datapath("instances/%s", newid(name))) < 0)

@@ -8,8 +8,6 @@
 #include <sys/time.h>
 #include <sys/wait.h>
 
-/* FAILS() uses nested functions; their trampoline must stay on the real executable stack */
-const char *__asan_default_options(void) { return "detect_leaks=0:detect_stack_use_after_return=0"; }
 
 static int
 writeall(int fd, const void *buf, size_t n)
@@ -50,7 +48,7 @@ reply(int fd, int code, const char *body, size_t len)
 static void
 serve(int lfd)
 {
-	static int flaky;
+	static int flaky, gone;
 	static const char jbody[] = "{\"x\":\"hello\"}";
 	static char req[8192], body[512];
 	char path[128], *hend, *cl, *p;
@@ -109,6 +107,12 @@ serve(int lfd)
 				reply(fd, 500, "err", 3);
 			else
 				reply(fd, 200, "second", 6);
+		} else if (!strcmp(path, "/gone")) {
+			gone++;
+			if (gone == 1)
+				reply(fd, 404, "gone", 4);
+			else
+				reply(fd, 200, "second", 6);
 		} else if (!strncmp(path, "/small/", 7)) {
 			i = snprintf(body, sizeof body, "small-%d", atoi(path + 7));
 			reply(fd, 200, body, (size_t)i);
@@ -149,6 +153,7 @@ main(void)
 	struct sockaddr_in a;
 	struct timeval tv[2];
 	char tmpl[] = "tmp/net.XXXXXX", base[64], url[256], path[512], want[64];
+	struct timeval t0, t1;
 	char *dir, *body, *s;
 	socklen_t alen;
 	Dls d = { 0 };
@@ -160,7 +165,7 @@ main(void)
 
 	if (mkdir("tmp", 0755) < 0 && errno != EEXIST)
 		CHECK(0);
-	CHECK((dir = mkdtemp(tmpl)));
+	CHECK((dir = tempdir(tmpl)));
 	CHECK((lfd = socket(AF_INET, SOCK_STREAM, 0)) >= 0);
 	CHECK(setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) == 0);
 	memset(&a, 0, sizeof a);
@@ -182,17 +187,17 @@ main(void)
 	snprintf(url, sizeof url, "%s/ok", base);
 	CHECK((body = http(url, NULL, NULL, NULL)) && !strcmp(body, "hello"));
 	snprintf(url, sizeof url, "%s/missing", base);
-	CHECK(FAILS(http(url, NULL, NULL, NULL)) && strstr(errstr, url) && strstr(errstr, "404"));
+	TRY(http(url, NULL, NULL, NULL)); CHECK(failed && strstr(errstr, url) && strstr(errstr, "404"));
 	CHECK((body = http(url, NULL, NULL, &status)) && status == 404 && !strcmp(body, "nope"));
 	snprintf(url, sizeof url, "%s/redirect", base);
 	CHECK((body = http(url, NULL, NULL, &status)) && status == 200 && !strcmp(body, "hello"));
 	snprintf(url, sizeof url, "%s/redirbad", base);
-	CHECK(FAILS(http(url, NULL, NULL, NULL)) && *errstr);
+	TRY(http(url, NULL, NULL, NULL)); CHECK(failed && *errstr);
 	snprintf(url, sizeof url, "%s/echo", base);
 	CHECK((body = http(url, NULL, "a=b", &status)) && status == 200 && !strcmp(body, "a=b"));
 	progress = cancelhook;
 	snprintf(url, sizeof url, "%s/big", base);
-	CHECK(FAILS(http(url, NULL, NULL, NULL)) && !strcmp(errstr, "cancelled"));
+	TRY(http(url, NULL, NULL, NULL)); CHECK(failed && !strcmp(errstr, "cancelled"));
 	progress = NULL;
 
 	for (i = 0; i < 100; i++) {
@@ -212,7 +217,7 @@ main(void)
 	snprintf(path, sizeof path, "%s/exec.txt", dir);
 	writefile(path, "hello", 5, 0644);
 	dladd(&d, "http://127.0.0.1:1/bad", xstrdup(path), "00", 5, 1);
-	CHECK(!FAILS(dlrun(&d, "test")));
+	TRY(dlrun(&d, "test")); CHECK(!failed);
 	for (i = 0; i < 100; i++) {
 		snprintf(path, sizeof path, "%s/s%03d.txt", dir, i);
 		snprintf(want, sizeof want, "small-%d", i);
@@ -226,41 +231,55 @@ main(void)
 	CHECK(!exists(strfmt("%s/nosize.txt.part", dir)));
 	d = (Dls){ 0 };
 
+	snprintf(url, sizeof url, "%s/gone", base);
+	snprintf(path, sizeof path, "%s/gone.txt", dir);
+	dladd(&d, xstrdup(url), xstrdup(path), hash("SHA1", "second", 6), 6, 0);
+	TRY(dlrun(&d, "gone")); CHECK(failed && strstr(errstr, url) && strstr(errstr, "404"));
+	CHECK(!exists(path) && !exists(strfmt("%s.part", path)));
+	d = (Dls){ 0 };
+
 	snprintf(url, sizeof url, "%s/flaky", base);
 	snprintf(path, sizeof path, "%s/retry.txt", dir);
 	dladd(&d, xstrdup(url), xstrdup(path), hash("SHA1", "second", 6), 6, 0);
-	CHECK(!FAILS(dlrun(&d, "retry")));
+	CHECK(gettimeofday(&t0, NULL) == 0);
+	TRY(dlrun(&d, "retry")); CHECK(!failed);
+	CHECK(gettimeofday(&t1, NULL) == 0);
+	CHECK((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_usec - t0.tv_usec) >= 100000);
 	checkcontent(path, "second");
 	d = (Dls){ 0 };
 
 	snprintf(url, sizeof url, "%s/ok", base);
 	snprintf(path, sizeof path, "%s/mismatch.txt", dir);
 	dladd(&d, xstrdup(url), xstrdup(path), hash("SHA1", "wrong", 5), 0, 0);
-	CHECK(FAILS(dlrun(&d, "bad")) && strstr(errstr, url) && strstr(errstr, "checksum"));
+	TRY(dlrun(&d, "bad")); CHECK(failed && strstr(errstr, url) && strstr(errstr, "checksum"));
 	CHECK(!exists(path) && !exists(strfmt("%s.part", path)));
 	d = (Dls){ 0 };
 
 	snprintf(path, sizeof path, "%s/isdir", dir);
 	CHECK(mkdir(path, 0755) == 0);
 	dladd(&d, xstrdup(url), xstrdup(path), hash("SHA1", "hello", 5), 5, 0);
-	CHECK(FAILS(dlrun(&d, "rename")));
+	TRY(dlrun(&d, "rename")); CHECK(failed);
 	CHECK(!exists(strfmt("%s.part", path)));
 	d = (Dls){ 0 };
 
 	snprintf(path, sizeof path, "%s/cancel.txt", dir);
 	dladd(&d, xstrdup(url), xstrdup(path), hash("SHA1", "hello", 5), 5, 0);
 	progress = cancelhook;
-	CHECK(FAILS(dlrun(&d, "cancel")) && !strcmp(errstr, "cancelled"));
+	TRY(dlrun(&d, "cancel")); CHECK(failed && !strcmp(errstr, "cancelled"));
 	progress = NULL;
 	CHECK(!exists(path) && !exists(strfmt("%s.part", path)));
 	d = (Dls){ 0 };
 
 	snprintf(url, sizeof url, "%s/json", base);
+	snprintf(path, sizeof path, "%s/corrupt.json", dir);
+	writefile(path, "{bad", 4, 0644);
+	CHECK((j = fetch(url, path, 3600)) && streq(jstr(j, "x"), "hello"));
+	checkcontent(path, "{\"x\":\"hello\"}");
 	snprintf(path, sizeof path, "%s/cache.json", dir);
 	CHECK((j = fetch(url, path, 0)) && streq(jstr(j, "x"), "hello"));
 	checkcontent(path, "{\"x\":\"hello\"}");
 	snprintf(url, sizeof url, "%s/missing", base);
-	CHECK(FAILS(fetch(url, strfmt("%s/nocache.json", dir), 0)) && *errstr);
+	TRY(fetch(url, strfmt("%s/nocache.json", dir), 0)); CHECK(failed && *errstr);
 	snprintf(url, sizeof url, "%s/json", base);
 	CHECK(kill(pid, SIGTERM) == 0 && waitpid(pid, &st2, 0) == pid);
 	tv[0].tv_sec = time(NULL) - 7200;
@@ -272,6 +291,6 @@ main(void)
 	tv[1] = tv[0];
 	CHECK(utimes(path, tv) == 0);
 	CHECK((j = fetch(url, path, 3600)) && streq(jstr(j, "x"), "hello"));
-	CHECK(!FAILS(rmrf(dir)));
+	TRY(rmrf(dir)); CHECK(!failed);
 	return 0;
 }

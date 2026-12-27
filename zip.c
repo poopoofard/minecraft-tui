@@ -1,6 +1,7 @@
 /* See LICENSE file for copyright and license details. */
 #include <archive.h>
 #include <archive_entry.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "mctui.h"
@@ -72,7 +73,7 @@ safelink(const char *name, const char *target)
 	char *s = strfmt("%s/../%s", name, target), *p;
 	int depth = 0;
 
-	while ((p = strsep(&s, "/")) && depth >= 0)
+	while ((p = strtoken(&s, "/")) && depth >= 0)
 		depth += !strcmp(p, "..") ? -1 : *p && strcmp(p, ".");
 	return depth >= 0 && *target && *target != '/';
 }
@@ -95,6 +96,9 @@ unzip(const char *archive, const char *dst, const char *prefix, const char *cons
 		if (!(name = mapname(archive_entry_pathname(e), prefix, excl, strip)))
 			continue;
 		mark = memmark();
+		if (archive_entry_filetype(e) != AE_IFREG && archive_entry_filetype(e) != AE_IFDIR &&
+		    archive_entry_filetype(e) != AE_IFLNK && !archive_entry_hardlink(e))
+			err("%s: %s is a special file", archive, name);
 		if ((link = archive_entry_symlink(e)) && !safelink(name, link))
 			err("%s: unsafe link %s", archive, name);
 		if ((link = archive_entry_hardlink(e))) {
@@ -111,22 +115,20 @@ unzip(const char *archive, const char *dst, const char *prefix, const char *cons
 	check(wr, archive_write_close(wr), archive);
 }
 
-char *
-zipread(const char *archive, const char *name)
+/* what is in the current entry */
+static char *
+readentry(const char *archive, const char *name)
 {
-	struct archive_entry *e;
 	char *buf = NULL;
-	size_t n = 0;
+	size_t n = 0, cap;
 	la_ssize_t r;
 
-	openread(archive);
 	do {
-		if (!(e = next(archive)))
-			return NULL;
-	} while (strcmp(archive_entry_pathname(e), name));
-	do {
-		buf = xrealloc(buf, n * 2 + 4096);
-		if ((r = archive_read_data(rd, buf + n, n + 4095)) < 0)
+		cap = n * 2 + 4096;
+		if (cap > ZIPMAX + 2)
+			cap = ZIPMAX + 2;
+		buf = xrealloc(buf, cap);
+		if ((r = archive_read_data(rd, buf + n, cap - n - 1)) < 0)
 			check(rd, (int)r, archive);
 		if ((n += (size_t)MAX(r, 0)) > ZIPMAX)
 			err("%s: %s too large", archive, name);
@@ -135,19 +137,80 @@ zipread(const char *archive, const char *name)
 	return buf;
 }
 
-static void
-addtree(const char *archive, const char *dir, const char *rel, const char *const *excl)
+void
+zipreads(const char *archive, const char *const *names, char **out)
 {
 	struct archive_entry *e;
-	struct stat st, self;
-	Strv names = { 0 };
-	char *path, *name, *buf, link[4096] = "";
-	void *mark;
-	size_t i, len;
-	int r;
+	size_t i, left;
 
-	if (stat(archive, &self) < 0)
-		syserr(archive);
+	for (left = 0; names[left]; left++)
+		out[left] = NULL;
+	openread(archive);
+	while (left && !out[0] && (e = next(archive)))
+		for (i = 0; names[i]; i++)
+			if (!out[i] && !strcmp(archive_entry_pathname(e), names[i])) {
+				out[i] = readentry(archive, names[i]);
+				left--;
+				break;
+			}
+}
+
+char *
+zipread(const char *archive, const char *name)
+{
+	char *out;
+
+	zipreads(archive, (const char *const[]){ name, NULL }, &out);
+	return out;
+}
+
+static void
+addfile(const char *archive, const char *path)
+{
+	static char buf[65536];
+	FILE *f = fopen(path, "rb");
+	la_ssize_t r;
+	size_t n;
+	int e;
+
+	if (!f)
+		syserr(path);
+	while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
+		if ((r = archive_write_data(wr, buf, n)) < 0) {
+			e = errno;
+			fclose(f);
+			errno = e;
+			check(wr, (int)r, archive);
+			break;
+		}
+		if ((size_t)r < n) /* the file grew past its stat size */
+			break;
+	}
+	e = errno;
+	if (ferror(f)) {
+		fclose(f);
+		errno = e;
+		syserr(path);
+	}
+	if (fclose(f) < 0)
+		syserr(path);
+}
+
+static void
+addtree(const char *archive, const char *tmp, const char *dir, const char *rel,
+	        const char *const *excl)
+{
+	struct archive_entry *e;
+	struct stat st, self, old;
+	Strv names = { 0 };
+	char *path, *name, link[4096] = "";
+	void *mark;
+	size_t i;
+	int r, haveold;
+
+	if (stat(tmp, &self) < 0)
+		syserr(tmp);
+	haveold = stat(archive, &old) == 0;
 	listdir(&names, strfmt("%s/%s", dir, rel));
 	for (i = 0; i < names.n; i++) {
 		mark = memmark();
@@ -155,10 +218,14 @@ addtree(const char *archive, const char *dir, const char *rel, const char *const
 		path = strfmt("%s/%s", dir, name);
 		if (lstat(path, &st) < 0)
 			syserr(path);
-		if (excluded(name, excl) || (st.st_dev == self.st_dev && st.st_ino == self.st_ino))
+		if (excluded(name, excl) ||
+		    (st.st_dev == self.st_dev && st.st_ino == self.st_ino) ||
+		    (haveold && st.st_dev == old.st_dev && st.st_ino == old.st_ino)) {
+			memfree(mark);
 			continue;
+		}
 		if (S_ISDIR(st.st_mode)) {
-			addtree(archive, dir, strfmt("%s/", name), excl);
+			addtree(archive, tmp, dir, strfmt("%s/", name), excl);
 		} else if (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) {
 			e = archive_entry_new();
 			archive_entry_copy_stat(e, &st);
@@ -168,37 +235,107 @@ addtree(const char *archive, const char *dir, const char *rel, const char *const
 				memset(link, 0, sizeof link);
 			}
 			r = archive_write_header(wr, e);
-			check(wr, r == ARCHIVE_WARN ? 0 : r, archive);
 			archive_entry_free(e);
-			if (S_ISREG(st.st_mode) && (buf = readfile(path, &len)))
-				check(wr, (int)MIN(archive_write_data(wr, buf, len), 0), archive);
+			check(wr, r == ARCHIVE_WARN ? 0 : r, archive);
+			if (S_ISREG(st.st_mode))
+				addfile(archive, path);
 		}
 		memfree(mark);
 	}
 }
 
-void
-zipdir(const char *archive, const char *dir, const char *const *excl)
+typedef struct {
+	const char *archive, *dir;
+	char *tmp;
+	const char *const *excl;
+} Zipdir;
+
+static void
+zipwrite(void *arg)
 {
-	mkparent(archive);
+	Zipdir *z = arg;
+
 	archive_write_free(wr);
 	wr = archive_write_new();
 	archive_write_set_format_zip(wr);
-	check(wr, archive_write_open_filename(wr, archive), archive);
-	addtree(archive, dir, "", excl);
-	check(wr, archive_write_close(wr), archive);
+	check(wr, archive_write_open_filename(wr, z->tmp), z->archive);
+	addtree(z->archive, z->tmp, z->dir, "", z->excl);
+	check(wr, archive_write_close(wr), z->archive);
+}
+
+void
+zipdir(const char *archive, const char *dir, const char *const *excl)
+{
+	Zipdir z = { archive, dir, strfmt("%s.XXXXXX", archive), excl };
+	struct stat st;
+	mode_t mask, mode;
+	int fd, e;
+
+	mkparent(archive);
+	if ((fd = mkstemp(z.tmp)) < 0)
+		syserr(z.tmp);
+	if (stat(archive, &st) == 0)
+		mode = st.st_mode & 07777;
+	else {
+		mask = umask(0);
+		umask(mask);
+		mode = 0666 & ~mask;
+	}
+	if (fchmod(fd, mode) < 0) {
+		e = errno;
+		close(fd);
+		unlink(z.tmp);
+		errno = e;
+		syserr(z.tmp);
+	}
+	if (close(fd) < 0) {
+		e = errno;
+		unlink(z.tmp);
+		errno = e;
+		syserr(z.tmp);
+	}
+	if (try(zipwrite, &z) < 0) {
+		archive_write_free(wr);
+		wr = NULL;
+		unlink(z.tmp);
+		err("%s", errstr);
+	}
+	if (rename(z.tmp, archive) < 0) {
+		e = errno;
+		unlink(z.tmp);
+		errno = e;
+		syserr(archive);
+	}
+}
+
+typedef struct {
+	const char *out, *tmp;
+	char *const *srcs;
+} Merge;
+
+static void
+zipmerge1(void *arg)
+{
+	static const char *const meta[] = { "META-INF/", NULL };
+	Merge *m = arg;
+	size_t i;
+
+	for (i = 0; m->srcs[i]; i++)
+		unzip(m->srcs[i], m->tmp, "", i ? NULL : meta, 0);
+	zipdir(m->out, m->tmp, NULL);
 }
 
 void
 zipmerge(const char *out, char *const *srcs)
 {
-	static const char *const meta[] = { "META-INF/", NULL };
-	char *tmp = strfmt("%s.tmp", out);
-	size_t i;
+	Merge m = { out, strfmt("%s.tmp", out), srcs };
+	char msg[sizeof errstr];
 
-	rmrf(tmp);
-	for (i = 0; srcs[i]; i++)
-		unzip(srcs[i], tmp, "", i ? NULL : meta, 0);
-	zipdir(out, tmp, NULL);
-	rmrf(tmp);
+	rmrf(m.tmp);
+	if (try(zipmerge1, &m) < 0) {
+		strcpy(msg, errstr);
+		rmrf(m.tmp);
+		err("%s", msg);
+	}
+	rmrf(m.tmp);
 }

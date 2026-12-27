@@ -21,7 +21,6 @@ static Json *nth(const Json *as, size_t i)
 	jforeach(a, as) if (!i--) return a;
 	return NULL;
 }
-/* FAILS() nested functions must not capture locals: ASan's fake stack is not executable */
 static Json *g_as, *g_exp;
 static const char *g_path, *g_name;
 static void fail_offline(void) { acctoffline(g_as, g_name); }
@@ -38,12 +37,13 @@ int main(void)
 	char *dir, *prism, *store, *fixture;
 	Json *as, *loaded, *corr, *a1, *a4, *offacc, *u, *orig, *got, *offacct, *expacct, *valacct;
 	struct stat st;
-	size_t i, n;
+	volatile size_t i;
+	size_t n;
 	long now;
 	int k;
 	mkdir("tmp", 0755);
 	CHECK(isdir("tmp"));
-	dir = mkdtemp(tmpl);
+	dir = tempdir(tmpl);
 	CHECK(dir);
 	setenv("HOME", dir, 1); setenv("XDG_DATA_HOME", dir, 1); setenv("MCTUI_DIR", dir, 1);
 	initdirs(dir);
@@ -104,15 +104,15 @@ int main(void)
 		"\"ygg\":{\"token\":\"fake-expired-token\",\"exp\":%ld,\"iat\":%ld}}]}",
 		id1, now - 3600, now - 7200);
 	writefile(prism, fixture, strlen(fixture), 0600); g_as = as; g_path = prism; errstr[0] = '\0';
-	CHECK(FAILS(fail_import()) && strstr(errstr, "Prism") && strstr(errstr, "renew"));
+	TRY(fail_import()); CHECK(failed && strstr(errstr, "Prism") && strstr(errstr, "renew"));
 	CHECK(cnt(as, NULL) == 2);
 	fixture = "{\"formatVersion\":2,\"accounts\":[]}";
 	writefile(prism, fixture, strlen(fixture), 0600); errstr[0] = '\0';
-	CHECK(FAILS(fail_import()) && errstr[0] && cnt(as, NULL) == 2);
+	TRY(fail_import()); CHECK(failed && errstr[0] && cnt(as, NULL) == 2);
 	g_as = as; n = cnt(as, NULL);
 	for (i = 0; badnames[i]; i++) {
 		g_name = badnames[i]; errstr[0] = '\0';
-		CHECK(FAILS(fail_offline()) && errstr[0] && (size_t)cnt(as, NULL) == n);
+		TRY(fail_offline()); CHECK(failed && errstr[0] && (size_t)cnt(as, NULL) == n);
 	}
 	acctoffline(as, "Steve");
 	offacc = find(as, "offline", suuid);
@@ -150,7 +150,14 @@ int main(void)
 	}
 	CHECK(cnt(loaded, "active") == 1 && acctactive(loaded) == find(loaded, "MSA", id1));
 	CHECK(streq(jstr(find(loaded, "MSA", id1), "refresh"), "fake-our-refresh-1"));
-	u = nth(loaded, 1); acctactivate(loaded, u); k = cnt(loaded, NULL); acctremove(loaded, u);
+	acctactivate(loaded, NULL);
+	CHECK(cnt(loaded, "active") == 1 && acctactive(loaded) == loaded->child);
+	acctactivate(loaded, as->child);
+	CHECK(cnt(loaded, "active") == 1 && acctactive(loaded) == loaded->child);
+	u = nth(loaded, 1); acctactivate(loaded, u); k = cnt(loaded, NULL);
+	acctremove(loaded, as->child);
+	CHECK(cnt(loaded, NULL) == k && cnt(loaded, "active") == 1 && acctactive(loaded) == u);
+	acctremove(loaded, u);
 	CHECK(cnt(loaded, NULL) == k - 1 && cnt(loaded, "active") == 1 && acctactive(loaded));
 	u = nth(loaded, 0); acctactivate(loaded, u); acctremove(loaded, nth(loaded, 1));
 	CHECK(cnt(loaded, "active") == 1 && acctactive(loaded) == u);
@@ -161,8 +168,13 @@ int main(void)
 	CHECK(!acctactive(loaded));
 	acctactivate(loaded, NULL); corr = acctload();
 	CHECK(cnt(corr, NULL) == 0 && !acctactive(corr));
+	writefile(store, "{\"accounts\":{}}", strlen("{\"accounts\":{}}"), 0600); errstr[0] = '\0';
+	TRY(acctload()); CHECK(failed && errstr[0]);
+	writefile(store, "{\"accounts\":[[],\"x\"]}", strlen("{\"accounts\":[[],\"x\"]}"), 0600);
+	errstr[0] = '\0';
+	TRY(acctload()); CHECK(failed && errstr[0]);
 	writefile(store, "not json", 8, 0600); errstr[0] = '\0';
-	CHECK(FAILS(acctload()) && errstr[0]);
+	TRY(acctload()); CHECK(failed && errstr[0]);
 	offacct = jparse(strfmt("{\"type\":\"offline\",\"name\":\"Offline\",\"uuid\":\"%s\","
 		"\"active\":true}", id1));
 	acctrefresh(corr, offacct);
@@ -170,7 +182,7 @@ int main(void)
 	expacct = jparse(strfmt("{\"type\":\"MSA\",\"name\":\"Expired\",\"uuid\":\"%s\","
 		"\"token\":\"SECRET-MC-TOKEN\",\"expires\":%ld,\"active\":true}", id1, now + 10));
 	errstr[0] = '\0'; g_as = corr; g_exp = expacct;
-	CHECK(FAILS(fail_refresh()));
+	TRY(fail_refresh()); CHECK(failed);
 	CHECK(strstr(errstr, "Expired") && strstr(errstr, "expired, log in again"));
 	CHECK(!strstr(errstr, "SECRET-MC-TOKEN") && streq(jstr(expacct, "token"), "SECRET-MC-TOKEN"));
 	valacct = jparse(strfmt("{\"type\":\"MSA\",\"name\":\"Valid\",\"uuid\":\"%s\","
@@ -179,6 +191,20 @@ int main(void)
 	acctrefresh(corr, valacct);
 	CHECK(streq(jstr(valacct, "token"), "valid-token"));
 	CHECK(streq(jstr(valacct, "refresh"), "valid-refresh"));
+	{
+		Devcode dc = { .devicecode = "bad-device-code", .interval = 5,
+			.next = 0, .expires = time(NULL) + 3600 };
+
+		setenv("MCTUI_CLIENT_ID", "test", 1);
+		setenv("https_proxy", "http://127.0.0.1:1", 1);
+		setenv("HTTPS_PROXY", "http://127.0.0.1:1", 1);
+		unsetenv("no_proxy"); unsetenv("NO_PROXY");
+		now = (long)time(NULL);
+		CHECK(msapoll(&dc, corr) == 1);
+		CHECK(dc.interval == 10 && dc.next > now);
+		unsetenv("MCTUI_CLIENT_ID");
+		unsetenv("https_proxy"); unsetenv("HTTPS_PROXY");
+	}
 	rmrf(dir);
 	CHECK(!exists(dir));
 	return 0;

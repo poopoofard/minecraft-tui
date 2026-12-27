@@ -1,10 +1,6 @@
 /* See LICENSE file for copyright and license details. */
 #include "test.h"
 #include <utime.h>
-#ifdef __SANITIZE_ADDRESS__
-extern int __asan_option_detect_stack_use_after_return;
-__attribute__((constructor)) static void nofake(void) { __asan_option_detect_stack_use_after_return = 0; }
-#endif
 #define MKJAR(d, f, m, c) mkjar(d, f, m, c, NULL, NULL)
 #define mkfile(path, data) writefile(path, data, strlen(data), 0644)
 #define setmtime(path, t) CHECK(utime(path, &(struct utimbuf){ t, t }) == 0)
@@ -19,6 +15,26 @@ mkjar(const char *dir, const char *f, const char *m1, const char *c1,
 		mkfile(strfmt("%s/%s", stage, m2), c2);
 	zipdir(path, stage, NULL);
 }
+static void
+corrupt(const char *path, const char *member)
+{
+	size_t n, ml = strlen(member), i, d;
+	unsigned char *b = (unsigned char *)readfile(path, &n);
+	int fnlen, exlen;
+
+	for (i = 0; i + 30 + ml < n; i++)
+		if (!memcmp(b + i, "PK\003\004", 4) && !memcmp(b + i + 30, member, ml))
+			break;
+	CHECK(i + 30 + ml < n);
+	fnlen = b[i + 26] | b[i + 27] << 8;
+	exlen = b[i + 28] | b[i + 29] << 8;
+	d = i + 30 + (size_t)fnlen + (size_t)exlen;
+	CHECK(d + 4 < n);
+	for (i = 0; i < 4; i++)
+		b[d + i] ^= 0xff;
+	writefile(path, b, n, 0644);
+}
+
 static Content *
 findc(Contents *cs, const char *file)
 {
@@ -86,10 +102,10 @@ testmods(const char *dir, const Inst *in, const char *mods)
 	mkfile(p = strfmt("%s/localmod.jar", dir), "local");
 	contentadd(in, CMODS, p);
 	mkfile(p, "other");
-	CHECK(FAILS(contentadd(in, CMODS, p)) && strstr(errstr, "already exists"));
+	TRY(contentadd(in, CMODS, p)); CHECK(failed && strstr(errstr, "already exists"));
 	CHECK(streq(readfile(strfmt("%s/localmod.jar", mods), NULL), "local"));
 	mkdirs(strfmt("%s/moddir", dir));
-	CHECK(FAILS(contentadd(in, CMODS, strfmt("%s/moddir", dir))));
+	TRY(contentadd(in, CMODS, strfmt("%s/moddir", dir))); CHECK(failed);
 	clist(&cs, in, CMODS);
 	CHECK((c = findc(&cs, "localmod.jar")) && streq(c->name, "localmod.jar") && !c->version);
 }
@@ -139,14 +155,14 @@ testworlds(const char *dir, const Inst *in, const char *game)
 	mkfile(strfmt("%s/MyWorld/level.dat", dir), "lvl");
 	contentadd(in, CWORLD, strfmt("%s/MyWorld", dir));
 	mkfile(strfmt("%s/BadWorld/file", dir), "x");
-	CHECK(FAILS(contentadd(in, CWORLD, strfmt("%s/BadWorld", dir))));
+	TRY(contentadd(in, CWORLD, strfmt("%s/BadWorld", dir))); CHECK(failed);
 	CHECK(!exists(strfmt("%s/BadWorld", saves)));
 	mkfile(strfmt("%s/WorldOld/level.dat", dir), "new");
-	CHECK(FAILS(contentadd(in, CWORLD, strfmt("%s/WorldOld", dir))));
+	TRY(contentadd(in, CWORLD, strfmt("%s/WorldOld", dir))); CHECK(failed);
 	CHECK(streq(readfile(strfmt("%s/WorldOld/level.dat", saves), NULL), "lvl"));
 	mkfile(strfmt("%s/zipover/level.dat", dir), "zip");
 	zipdir(p = strfmt("%s/WorldOld.zip", dir), strfmt("%s/zipover", dir), NULL);
-	CHECK(FAILS(contentadd(in, CWORLD, p)));
+	TRY(contentadd(in, CWORLD, p)); CHECK(failed);
 	CHECK(streq(readfile(strfmt("%s/WorldOld/level.dat", saves), NULL), "lvl"));
 	mkfile(strfmt("%s/wzstage/level.dat", dir), "lvl");
 	zipdir(p = strfmt("%s/WorldZip.zip", dir), strfmt("%s/wzstage", dir), NULL);
@@ -168,6 +184,46 @@ testworlds(const char *dir, const Inst *in, const char *game)
 	contentadd(in, CSCREEN, strfmt("%s/shot.png", dir));
 	CHECK(exists(strfmt("%s/shot.png", shots)));
 }
+static void
+testmeta(const char *game)
+{
+	Inst in = { .id = "test", .name = "test", .dir = game, .gamedir = game };
+	Contents cs = { 0 };
+	Content *c;
+	char *mods = strfmt("%s/mods", game), *stage, *p;
+
+	mkdirs(mods);
+	mkjar(mods, "both.jar", "fabric.mod.json", "{\"name\":\"Fa\",\"version\":\"1\"}",
+	      "quilt.mod.json", "{\"quilt_loader\":{\"version\":\"9\",\"metadata\":{\"name\":\"Qu\"}}}");
+	mkjar(mods, "latebroken.jar", "fabric.mod.json", "{\"name\":\"Fb\",\"version\":\"2\"}",
+	      "META-INF/MANIFEST.MF", "Implementation-Version: 9\r\n");
+	corrupt(strfmt("%s/latebroken.jar", mods), "META-INF/MANIFEST.MF");
+	mkjar(mods, "earlybroken.jar", "quilt.mod.json",
+	      "{\"quilt_loader\":{\"version\":\"2.0\",\"metadata\":{\"name\":\"Qu\"}}}",
+	      "META-INF/mods.toml", "[[mods]]\ndisplayName=\"Bad\"\nversion=\"9\"\n");
+	corrupt(strfmt("%s/earlybroken.jar", mods), "META-INF/mods.toml");
+	MKJAR(mods, "badfabric.jar", "fabric.mod.json", "{\"name\":\"Bad\"}");
+	corrupt(strfmt("%s/badfabric.jar", mods), "fabric.mod.json");
+	stage = strfmt("%s/big.jar.s", mods);
+	mkfile(strfmt("%s/fabric.mod.json", stage), "{\"name\":\"Big\",\"version\":\"3\"}");
+	p = strfmt("%s/META-INF/MANIFEST.MF", stage);
+	mkfile(p, "");
+	CHECK(truncate(p, 64 * 1024 * 1024 + 1) == 0);
+	zipdir(strfmt("%s/big.jar", mods), stage, NULL);
+	clist(&cs, &in, CMODS);
+	CHECK(cs.n == 5);
+	c = findc(&cs, "both.jar");
+	CHECK(c && streq(c->name, "Fa") && streq(c->version, "1"));
+	c = findc(&cs, "latebroken.jar");
+	CHECK(c && streq(c->name, "Fb") && streq(c->version, "2"));
+	c = findc(&cs, "earlybroken.jar");
+	CHECK(c && streq(c->name, "Qu") && streq(c->version, "2.0"));
+	c = findc(&cs, "badfabric.jar");
+	CHECK(c && streq(c->name, "badfabric.jar") && !c->version);
+	c = findc(&cs, "big.jar");
+	CHECK(c && streq(c->name, "Big") && streq(c->version, "3"));
+}
+
 int
 main(void)
 {
@@ -175,13 +231,16 @@ main(void)
 	Inst in = { .id = "test", .name = "test" };
 	Contents cs = { 0 };
 	char *game;
-	mkdirs("tmp"); CHECK(mkdtemp(dir));
+	mkdirs("tmp"); CHECK(tempdir(dir));
 	mkdirs(game = strfmt("%s/game", dir));
 	in.dir = in.gamedir = game;
 	clist(&cs, &in, CMODS); CHECK(cs.n == 0);
 	testmods(dir, &in, strfmt("%s/mods", game));
 	testpacks(dir, &in, game);
 	testworlds(dir, &in, game);
+	game = strfmt("%s/meta", dir);
+	mkdirs(game);
+	testmeta(game);
 	game = strfmt("%s/none", dir); in.dir = in.gamedir = game;
 	clist(&cs, &in, CMODS); CHECK(cs.n == 0);
 	clist(&cs, &in, CWORLD); CHECK(cs.n == 0);

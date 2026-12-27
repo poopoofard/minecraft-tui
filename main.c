@@ -83,7 +83,7 @@ key(int live, const char *help)
 		c = uilist(&list);
 	while (c == ERR && !live);
 	if (c == '?') {
-		while ((line = strsep(&s, "\n")))
+		while ((line = strtoken(&s, "\n")))
 			ROW(&l, ColNorm, NULL, "%s", line);
 		uimenu(&l);
 	}
@@ -96,7 +96,11 @@ askpath(const char *label, const char *init)
 {
 	char *s = uiprompt(label, init), *home = getenv("HOME");
 
-	return !strncmp(s, "~/", 2) && home ? strfmt("%s%s", home, s + 1) : s;
+	if (strncmp(s, "~/", 2))
+		return s;
+	if (!home || !*home)
+		err("HOME is not set");
+	return strfmt("%s%s", home, s + 1);
 }
 
 static void
@@ -161,16 +165,22 @@ getproject(const Search *s, const char *project)
 {
 	List l = { .title = "Install version" };
 	const Json *v;
+	const char *num, *type, *date;
 
-	jforeach(v, mrversions(s->kind, s->in, project))
-		ROW(&l, ColNorm, v, "%s\t%s %.10s", jstr(v, "version_number"), jstr(v, "version_type"),
-		    jstr(v, "date_published"));
+	jforeach(v, mrversions(s->kind, s->in, project)) {
+		num = jstr(v, "version_number");
+		type = jstr(v, "version_type");
+		date = jstr(v, "date_published");
+		ROW(&l, ColNorm, v, "%s\t%s %.10s", num ? num : "", type ? type : "",
+		    date ? date : "");
+	}
 	v = uimenu(&l);
 	if (s->in)
 		mrinstall(s->in, s->kind, v);
 	else
 		mrpackinstall(v);
-	uimsg(ColGood, "installed %s", jstr(v, "name"));
+	num = jstr(v, "name");
+	uimsg(ColGood, "installed %s", num ? num : "");
 }
 
 static void
@@ -178,14 +188,23 @@ searchscreen(void *arg)
 {
 	Search *s = arg;
 	const Json *h, *hits = mrsearch(s->kind, s->in, s->query, s->offset);
+	const char *title, *desc;
 	int c;
 
+	if ((!hits || !hits->child) && s->offset > 0) {
+		s->offset = MAX(s->offset - 50, 0);
+		hits = mrsearch(s->kind, s->in, s->query, s->offset);
+		uimsg(ColDim, "no more results");
+	}
 	if (!hits || !hits->child)
 		err("nothing found");
 	list.title = strfmt("Modrinth: %s", *s->query ? s->query : "most popular");
-	jforeach(h, hits)
-		ROW(&list, ColNorm, jstr(h, "project_id"), "%s - %s\t%.0f", jstr(h, "title"),
-		    jstr(h, "description"), jnum(h, "downloads"));
+	jforeach(h, hits) {
+		title = jstr(h, "title");
+		desc = jstr(h, "description");
+		ROW(&list, ColNorm, jstr(h, "project_id"), "%s - %s\t%.0f",
+		    title ? title : "", desc ? desc : "", jnum(h, "downloads"));
+	}
 	c = key(0, "Enter   versions\n>       next page\n<       previous page");
 	if (c == '\n')
 		getproject(s, list.v[list.cur].data);
@@ -200,6 +219,8 @@ browse(const Inst *in, int kind)
 {
 	Search s = { .in = in, .kind = kind };
 
+	if (in && (!in->mcver || !*in->mcver))
+		err("this instance has no Minecraft version, choose one in the settings");
 	if (kind == CMODS && !in->loader)
 		err("mods need a loader, choose one in the settings");
 	s.query = uiprompt("Search Modrinth: ", NULL);
@@ -223,6 +244,8 @@ play(const Inst *in, int mode, const char *world)
 		uiconfirm("%s. Play offline?", errstr);
 		mode = LOFFLINE;
 	}
+	if (mode == LONLINE && !jstr(a, "token")) /* an offline account */
+		mode = LOFFLINE;
 	launch(in, a, mode, world, NULL, 0);
 	uimsg(ColNorm, "started %s, L shows the log", in->name);
 }
@@ -410,11 +433,16 @@ acctscreen(void *arg)
 {
 	const char *data = getenv("XDG_DATA_HOME");
 	Json *accts = acctload(), *a;
+	const char *name, *type;
 	int c;
 
 	list.title = "Accounts";
-	jforeach(a, accts)
-		ROW(&list, ColNorm, a, "%s%s\t%s", jstr(a, "name"), jbool(a, "active") ? " *" : "", jstr(a, "type"));
+	jforeach(a, accts) {
+		name = jstr(a, "name");
+		type = jstr(a, "type");
+		ROW(&list, ColNorm, a, "%s%s\t%s", name ? name : "", jbool(a, "active") ? " *" : "",
+		    type ? type : "");
+	}
 	c = key(0, "Enter   use\na       add Microsoft account\nf       add offline account\n"
 	           "p       import from Prism Launcher\nd       remove");
 	if (c == 'a') {
@@ -422,12 +450,17 @@ acctscreen(void *arg)
 	} else if (c == 'f') {
 		acctoffline(accts, uiprompt("Offline name: ", NULL));
 	} else if (c == 'p') {
-		data = data && *data ? data : strfmt("%s/.local/share", getenv("HOME"));
+		if (!data || !*data) {
+			if (!(data = getenv("HOME")) || !*data)
+				err("HOME is not set");
+			data = strfmt("%s/.local/share", data);
+		}
 		acctimport(accts, strfmt("%s/PrismLauncher/accounts.json", data));
 	} else if (c == '\n' && list.n) {
 		acctactivate(accts, list.v[list.cur].data);
 	} else if (c == 'd' && list.n) {
-		uiconfirm("Remove %s?", jstr(list.v[list.cur].data, "name"));
+		name = jstr(list.v[list.cur].data, "name");
+		uiconfirm("Remove %s?", name ? name : "");
 		acctremove(accts, list.v[list.cur].data);
 	}
 }
@@ -570,8 +603,23 @@ ui(void *arg)
 static int
 ttyprogress(const char *what, long done, long total)
 {
-	if (isatty(2))
-		fprintf(stderr, "\r%s: %ld/%ld\033[K", what, done, total);
+	static char last[256];
+	static long lastdone = -1, lasttotal = -1;
+	static int open;
+
+	if (!isatty(2) || !what)
+		return 0;
+	if (lastdone == done && lasttotal == total && !strncmp(what, last, sizeof last - 1))
+		return 0;
+	if (open && strncmp(what, last, sizeof last - 1))
+		fputc('\n', stderr);
+	fprintf(stderr, "\r%s: %ld/%ld\033[K", what, done, total);
+	lastdone = done;
+	lasttotal = total;
+	snprintf(last, sizeof last, "%s", what);
+	open = !(total > 0 && done >= total);
+	if (!open)
+		fputc('\n', stderr);
 	return 0;
 }
 
@@ -598,6 +646,8 @@ cli(const char *name, int mode, const char *world, const char *server)
 	progress = ttyprogress;
 	if (acctactive(accts) && mode == LONLINE)
 		refreshacct(accts);
+	if (mode == LONLINE && acctactive(accts) && !jstr(acctactive(accts), "token"))
+		mode = LOFFLINE;
 	launch(found, acctactive(accts), mode, world, server, 1);
 }
 

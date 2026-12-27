@@ -2,14 +2,31 @@
 #include <stdlib.h>
 #include "mctui.h"
 
+static int
+hexval(char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
 static unsigned
 hex4(const char **s)
 {
-	unsigned v;
+	const char *p = *s;
+	unsigned v = 0;
+	int i, d;
 
-	if (strspn(*s, "0123456789abcdefABCDEF") < 4 || sscanf(*s, "%4x", &v) != 1)
-		err("json: invalid escape");
-	*s += 4;
+	for (i = 0; i < 4; i++) {
+		if ((d = hexval(p[i])) < 0)
+			err("json: invalid escape");
+		v = v << 4 | (unsigned)d;
+	}
+	*s = p + 4;
 	return v;
 }
 
@@ -19,7 +36,7 @@ parsestr(const char **sp)
 	static const char esc[] = "\"\\/bfnrt", chr[] = "\"\\/\b\f\n\r\t";
 	const char *s = *sp + 1, *t;
 	char *buf, *o;
-	unsigned cp, lo;
+	unsigned cp;
 
 	for (t = s; *t && *t != '"'; t++)
 		if (*t == '\\' && t[1])
@@ -38,9 +55,17 @@ parsestr(const char **sp)
 			s++;
 			cp = hex4(&s);
 			if (cp >= 0xd800 && cp < 0xdc00 && s[0] == '\\' && s[1] == 'u') {
-				s += 2;
-				lo = hex4(&s);
-				cp = lo >= 0xdc00 && lo < 0xe000 ? 0x10000 + ((cp - 0xd800) << 10) + lo - 0xdc00 : 0;
+				const char *p = s + 2;
+				unsigned lo = 0;
+				int i, d;
+
+				for (i = 0; i < 4 && (d = hexval(p[i])) >= 0; i++)
+					lo = lo << 4 | (unsigned)d;
+				if (i == 4 && lo >= 0xdc00 && lo < 0xe000) {
+					s = p + 4;
+					cp = 0x10000 + ((cp - 0xd800) << 10) + lo - 0xdc00;
+				} else
+					cp = 0;
 			}
 			o = pututf8(o, !cp || (cp >= 0xd800 && cp < 0xe000) ? 0xfffd : cp);
 		}
@@ -118,38 +143,60 @@ jload(const char *path)
 }
 
 static void
-dumpstr(FILE *f, const char *s)
+put(Buf *b, const char *s)
 {
-	fputc('"', f);
-	for (; *s; s++)
-		fprintf(f, *s == '"' || *s == '\\' ? "\\%c" : (unsigned char)*s < 0x20 ? "\\u%04x" : "%c", *s);
-	fputc('"', f);
+	bufadd(b, s, strlen(s));
 }
 
 static void
-dump(FILE *f, const Json *j, int depth)
+dumpstr(Buf *b, const char *s)
+{
+	size_t n;
+
+	put(b, "\"");
+	for (;; s++) {
+		for (n = 0; (unsigned char)s[n] >= 0x20 && s[n] != '"' && s[n] != '\\'; n++)
+			;
+		bufadd(b, s, n);
+		if (!*(s += n))
+			break;
+		put(b, strfmt((unsigned char)*s < 0x20 ? "\\u%04x" : "\\%c", *s));
+	}
+	put(b, "\"");
+}
+
+static void
+newline(Buf *b, int depth)
+{
+	put(b, "\n");
+	while (depth--)
+		put(b, "    ");
+}
+
+static void
+dump(Buf *b, const Json *j, int depth)
 {
 	const Json *it;
 
 	if (j->type == JLIT) {
-		fputs(j->str, f);
+		put(b, j->str);
 	} else if (j->type == JSTR) {
-		dumpstr(f, j->str);
+		dumpstr(b, j->str);
 	} else {
-		fputc(j->type == JOBJ ? '{' : '[', f);
+		put(b, j->type == JOBJ ? "{" : "[");
 		jforeach(it, j) {
-			fprintf(f, "\n%*s", (depth + 1) * 4, "");
+			newline(b, depth + 1);
 			if (j->type == JOBJ) {
-				dumpstr(f, it->key);
-				fputs(": ", f);
+				dumpstr(b, it->key);
+				put(b, ": ");
 			}
-			dump(f, it, depth + 1);
+			dump(b, it, depth + 1);
 			if (it->next)
-				fputc(',', f);
+				put(b, ",");
 		}
 		if (j->child)
-			fprintf(f, "\n%*s", depth * 4, "");
-		fputc(j->type == JOBJ ? '}' : ']', f);
+			newline(b, depth);
+		put(b, j->type == JOBJ ? "}" : "]");
 	}
 }
 
@@ -166,17 +213,10 @@ jloadobj(const char *path)
 char *
 jdump(const Json *j)
 {
-	char *buf, *s;
-	size_t n;
-	FILE *f = open_memstream(&buf, &n);
+	Buf b = { 0 };
 
-	if (!f)
-		err("out of memory");
-	dump(f, j, 0);
-	fclose(f);
-	s = xstrdup(buf);
-	free(buf);
-	return s;
+	dump(&b, j, 0);
+	return b.v;
 }
 
 void
@@ -238,6 +278,8 @@ jadd(Json *arr, Json *val)
 {
 	Json **p = &arr->child;
 
+	if (arr->type != JARR)
+		err("json: not an array");
 	while (*p)
 		p = &(*p)->next;
 	return *p = val;
@@ -248,6 +290,8 @@ jset(Json *obj, const char *key, Json *val)
 {
 	Json **p = &obj->child;
 
+	if (obj->type != JOBJ)
+		err("json: not an object");
 	while (*p && strcmp((*p)->key, key))
 		p = &(*p)->next;
 	if (val) {

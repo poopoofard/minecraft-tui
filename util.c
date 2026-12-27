@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <libgen.h>
+#include <limits.h>
 #include <openssl/evp.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -22,7 +23,7 @@ struct Mem {
 char errstr[512];
 char *datadir;
 static Mem *memtop;
-static jmp_buf *trap;
+jmp_buf *trap; /* not static for the tests */
 
 void
 err(const char *fmt, ...)
@@ -130,15 +131,33 @@ strfmt(const char *fmt, ...)
 }
 
 char *
+strtoken(char **s, const char *delim)
+{
+	char *tok = *s;
+
+	if (tok) {
+		*s += strcspn(tok, delim);
+		if (**s)
+			*(*s)++ = '\0';
+		else
+			*s = NULL;
+	}
+	return tok;
+}
+
+char *
 strrepl(const char *s, const char *from, const char *to)
 {
 	const char *f;
-	size_t n = strlen(s) + 1;
+	size_t n = strlen(s) + 1, fl = strlen(from), tl;
 	char *out, *q;
 
-	for (f = s; (f = strstr(f, from)); f += strlen(from))
-		n += strlen(to);
-	for (out = q = xcalloc(n, 1); (f = strstr(s, from)); s = f + strlen(from))
+	if (!fl)
+		return xstrdup(s);
+	tl = strlen(to);
+	for (f = s; (f = strstr(f, from)); f += fl)
+		n += tl;
+	for (out = q = xcalloc(n, 1); (f = strstr(s, from)); s = f + fl)
 		q += sprintf(q, "%.*s%s", (int)(f - s), s, to);
 	strcpy(q, s);
 	return out;
@@ -178,6 +197,18 @@ pututf8(char *o, unsigned cp)
 	while (n--)
 		*o++ = (char)(0x80 | (cp >> 6 * n & 0x3f));
 	return o;
+}
+
+void
+bufadd(Buf *b, const void *p, size_t n)
+{
+	if (n >= SIZE_MAX / 4 - b->n)
+		err("out of memory");
+	if (b->n + n >= b->size)
+		b->v = xrealloc(b->v, b->size = (b->n + n) * 2 + 64);
+	if (n)
+		memcpy(b->v + b->n, p, n);
+	b->v[b->n += n] = '\0';
 }
 
 void
@@ -245,13 +276,11 @@ isdir(const char *path)
 char *
 abspath(const char *path)
 {
-	char *real = realpath(path, NULL), *s;
+	char real[PATH_MAX];
 
-	if (!real)
+	if (!realpath(path, real))
 		syserr(path);
-	s = xstrdup(real);
-	free(real);
-	return s;
+	return xstrdup(real);
 }
 
 void
@@ -274,12 +303,15 @@ static char *
 slurp(FILE *f, size_t *len)
 {
 	char *buf = NULL;
-	size_t n = 0, r;
+	size_t n = 0, want, r;
 
 	do {
+		if (n > SIZE_MAX / 4 - 4096)
+			err("out of memory");
 		buf = xrealloc(buf, n * 2 + 4096);
-		n += r = fread(buf + n, 1, n + 4095, f);
-	} while (r);
+		want = n + 4095;
+		n += r = fread(buf + n, 1, want, f);
+	} while (r && (r == want || (!feof(f) && !ferror(f))));
 	buf[n] = '\0';
 	if (len)
 		*len = n;
@@ -291,6 +323,7 @@ readfile(const char *path, size_t *len)
 {
 	FILE *f = fopen(path, "rb");
 	char *buf;
+	int e;
 
 	if (!f && errno == ENOENT)
 		return NULL;
@@ -298,7 +331,9 @@ readfile(const char *path, size_t *len)
 		syserr(path);
 	buf = slurp(f, len);
 	if (ferror(f)) {
+		e = errno;
 		fclose(f);
+		errno = e;
 		syserr(path);
 	}
 	fclose(f);
@@ -310,14 +345,34 @@ writefile(const char *path, const void *buf, size_t len, mode_t mode)
 {
 	char *tmp = strfmt("%s.XXXXXX", path);
 	FILE *f;
-	int fd, ok;
+	int fd, ok, e = 0;
 
 	mkparent(path);
-	if ((fd = mkstemp(tmp)) < 0 || !(f = fdopen(fd, "wb")))
+	if ((fd = mkstemp(tmp)) < 0)
 		syserr(path);
-	ok = fchmod(fd, mode) == 0 && fwrite(buf, 1, len, f) == len;
-	if (fclose(f) || !ok || rename(tmp, path) < 0) {
+	if (!(f = fdopen(fd, "wb"))) {
+		e = errno;
+		close(fd);
 		unlink(tmp);
+		errno = e;
+		syserr(path);
+	}
+	ok = fchmod(fd, mode) == 0 && fwrite(buf, 1, len, f) == len;
+	e = ok ? 0 : errno;
+	if (fclose(f)) {
+		if (!e)
+			e = errno;
+		ok = 0;
+	}
+	if (ok && rename(tmp, path) < 0) {
+		e = errno;
+		ok = 0;
+	}
+	if (!ok) {
+		if (!e)
+			e = errno;
+		unlink(tmp);
+		errno = e;
 		syserr(path);
 	}
 }
@@ -344,27 +399,32 @@ cprf(const char *src, const char *dst)
 }
 
 static int
-dircmp(const struct dirent **a, const struct dirent **b)
+namecmp(const void *a, const void *b)
 {
-	return strcasecmp((*a)->d_name, (*b)->d_name);
+	return strcasecmp(*(char *const *)a, *(char *const *)b);
 }
 
 void
 listdir(Strv *sv, const char *path)
 {
-	struct dirent **list;
-	int i, n = scandir(path, &list, NULL, dircmp);
+	size_t old = sv->n;
+	struct dirent *e;
+	DIR *d = opendir(path);
+	int r;
 
-	if (n < 0 && errno == ENOENT)
+	if (!d && errno == ENOENT)
 		return;
-	if (n < 0)
+	if (!d)
 		syserr(path);
-	for (i = 0; i < n; i++) {
-		if (strcmp(list[i]->d_name, ".") && strcmp(list[i]->d_name, ".."))
-			strvpush(sv, xstrdup(list[i]->d_name));
-		free(list[i]);
-	}
-	free(list);
+	while ((errno = 0, e = readdir(d)))
+		if (strcmp(e->d_name, ".") && strcmp(e->d_name, ".."))
+			strvpush(sv, xstrdup(e->d_name));
+	r = errno;
+	closedir(d);
+	if ((errno = r))
+		syserr(path);
+	if (sv->n > old)
+		qsort(sv->v + old, sv->n - old, sizeof *sv->v, namecmp);
 }
 
 int
@@ -389,19 +449,51 @@ safename(const char *s)
 	return safepath(s) && *s != '.' && !strchr(s, '/');
 }
 
+static char *
+hex(const unsigned char *md, unsigned n)
+{
+	char *s = xcalloc(n * 2 + 1, 1);
+	unsigned i;
+
+	for (i = 0; i < n; i++)
+		sprintf(s + i * 2, "%02x", md[i]);
+	return s;
+}
+
 char *
 hash(const char *alg, const void *buf, size_t len)
 {
 	unsigned char md[EVP_MAX_MD_SIZE];
-	unsigned i, n;
-	char *s;
+	unsigned n;
 
 	if (!EVP_Digest(buf, len, md, &n, EVP_get_digestbyname(alg), NULL))
 		err("%s: digest failed", alg);
-	s = xcalloc(n * 2 + 1, 1);
-	for (i = 0; i < n; i++)
-		sprintf(s + i * 2, "%02x", md[i]);
-	return s;
+	return hex(md, n);
+}
+
+char *
+hashfile(const char *alg, const char *path)
+{
+	unsigned char md[EVP_MAX_MD_SIZE];
+	char *buf = xcalloc(1, 65536);
+	EVP_MD_CTX *c;
+	FILE *f = fopen(path, "rb");
+	unsigned n = 0;
+	size_t r;
+	int ok, bad;
+
+	if (!f)
+		return NULL;
+	ok = (c = EVP_MD_CTX_new()) && EVP_DigestInit_ex(c, EVP_get_digestbyname(alg), NULL);
+	while (ok && (r = fread(buf, 1, 65536, f)))
+		ok = EVP_DigestUpdate(c, buf, r);
+	ok = ok && EVP_DigestFinal_ex(c, md, &n);
+	EVP_MD_CTX_free(c);
+	bad = ferror(f);
+	fclose(f);
+	if (!ok)
+		err("%s: digest failed", alg);
+	return bad ? NULL : hex(md, n);
 }
 
 int
@@ -413,23 +505,43 @@ ishex(const char *s, size_t n)
 int
 run(char *const *argv, char **out)
 {
-	int fd[2], st;
+	int fd[2], st, in, e;
 	pid_t pid;
 	FILE *f;
 
-	if (pipe(fd) < 0 || (pid = fork()) < 0)
+	if (pipe(fd) < 0)
 		syserr(argv[0]);
-	if (pid == 0) {
-		dup2(open("/dev/null", O_RDONLY), 0);
-		dup2(fd[1], 1);
-		dup2(fd[1], 2);
+	if ((pid = fork()) < 0) {
+		e = errno;
 		close(fd[0]);
 		close(fd[1]);
+		errno = e;
+		syserr(argv[0]);
+	}
+	if (pid == 0) {
+		close(fd[0]);
+		if (fd[1] != 1)
+			dup2(fd[1], 1);
+		if (fd[1] != 2)
+			dup2(fd[1], 2);
+		if (fd[1] > 2)
+			close(fd[1]);
+		if ((in = open("/dev/null", O_RDONLY)) >= 0 && in != 0) {
+			dup2(in, 0);
+			close(in);
+		}
 		execvp(argv[0], argv);
 		_exit(127);
 	}
 	close(fd[1]);
-	f = fdopen(fd[0], "r");
+	if (!(f = fdopen(fd[0], "r"))) {
+		e = errno;
+		close(fd[0]);
+		while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+			;
+		errno = e;
+		syserr(argv[0]);
+	}
 	*out = slurp(f, NULL);
 	fclose(f);
 	while (waitpid(pid, &st, 0) < 0 && errno == EINTR)

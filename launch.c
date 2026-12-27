@@ -15,12 +15,23 @@ typedef struct {
 } Game;
 
 static volatile sig_atomic_t child; /* the running game or command */
+static volatile sig_atomic_t stopped; /* SIGTERM arrived before the game finished starting */
 
 /* value of a setting whose Override... switch is on, or NULL */
 static char *
 setting(const Inst *in, const char *override, const char *key)
 {
 	return insttrue(in, override) ? instget(in, key) : NULL;
+}
+
+/* a setting in MiB, or def if it is not a sensible number */
+static long
+memory(const Inst *in, const char *key, long def)
+{
+	char *s = setting(in, "OverrideMemory", key), *end;
+	long v = s ? strtol(s, &end, 10) : 0;
+
+	return v > 0 && v < 100000000 && !*end ? v : def;
 }
 
 /* replace the ${name}s in the game's arguments */
@@ -46,7 +57,7 @@ gameargs(Strv *sv, const Profile *p, const Inst *in, const Json *a, int mode, co
 	char *args = xstrdup(p->mcargs ? p->mcargs : ""), *w;
 	size_t i;
 
-	while ((w = strsep(&args, " "))) {
+	while ((w = strtoken(&args, " "))) {
 		if (!*w)
 			continue;
 		for (i = 0; i < LEN(vars); i++)
@@ -58,8 +69,7 @@ gameargs(Strv *sv, const Profile *p, const Inst *in, const Json *a, int mode, co
 static void
 joinargs(Strv *sv, const Profile *p, const char *world, const char *server)
 {
-	const char *host = server, *port;
-	size_t len;
+	const char *host = server, *port = NULL, *s;
 
 	if (world) {
 		if (!strvhas(&p->traits, "feature:is_quick_play_singleplayer"))
@@ -69,10 +79,16 @@ joinargs(Strv *sv, const Profile *p, const char *world, const char *server)
 		ADD(sv, "--quickPlayMultiplayer", server);
 	} else if (server) {
 		/* host, host:port, [v6 address] or [v6 address]:port */
-		host += *server == '[';
-		len = strcspn(host, *server == '[' ? "]" : ":");
-		port = strrchr(host + len, ':');
-		ADD(sv, "--server", substrdup(host, len), "--port", port ? port + 1 : "25565");
+		if (*server == '[') {
+			s = strchr(server, ']');
+			host = substrdup(server + 1, s ? (size_t)(s - server - 1) : strlen(server + 1));
+			if (s && s[1] == ':')
+				port = s + 2;
+		} else if ((s = strchr(server, ':')) && !strchr(s + 1, ':')) {
+			host = substrdup(server, (size_t)(s - server));
+			port = s + 1;
+		}
+		ADD(sv, "--server", host, "--port", port && *port ? port : "25565");
 	}
 }
 
@@ -165,11 +181,12 @@ launchargv(Strv *sv, const Inst *in, const Json *a, int mode, const char *world,
 	static const char demo[] = "{\"name\": \"Player\", \"uuid\": \"00000000000000000000000000000000\"}";
 	static const char *const excl[] = { "META-INF/", NULL };
 	const char *s;
-	char *natives = strfmt("%s/natives", in->dir), *assets, *cp = "";
+	char *natives = strfmt("%s/natives", in->dir), *assets;
+	Buf cp = { 0 };
 	Profile p;
 	Java java = { 0 };
 	Strv jars = { 0 };
-	long min = minmem, max = maxmem;
+	long min, max;
 	size_t i;
 
 	if (!a && mode != LDEMO)
@@ -191,16 +208,17 @@ launchargv(Strv *sv, const Inst *in, const Json *a, int mode, const char *world,
 		p.mainjar = strfmt("%s/bin/minecraft.jar", in->dir);
 		zipmerge(p.mainjar, jars.v);
 	}
-	for (i = 0; i < p.classpath.n; i++)
-		cp = strfmt("%s%s:", cp, p.classpath.v[i]);
+	for (i = 0; i < p.classpath.n; i++) {
+		bufadd(&cp, p.classpath.v[i], strlen(p.classpath.v[i]));
+		bufadd(&cp, ":", 1);
+	}
+	bufadd(&cp, p.mainjar, strlen(p.mainjar));
 
 	if ((s = setting(in, "OverrideCommands", "WrapperCommand")))
 		strvsplit(sv, s);
 	strvpush(sv, java.path);
-	if ((s = setting(in, "OverrideMemory", "MinMemAlloc")))
-		min = atol(s);
-	if ((s = setting(in, "OverrideMemory", "MaxMemAlloc")))
-		max = atol(s);
+	min = memory(in, "MinMemAlloc", minmem);
+	max = memory(in, "MaxMemAlloc", maxmem);
 	ADD(sv, strfmt("-Xms%ldm", MIN(min, max)), strfmt("-Xmx%ldm", max));
 	if (java.major != 8)
 		strvpush(sv, "-Duser.language=en");
@@ -228,7 +246,7 @@ launchargv(Strv *sv, const Inst *in, const Json *a, int mode, const char *world,
 		strvpush(sv, "-Dforgewrapper.skipHashCheck=true");
 	}
 	ADD(sv, "-Dminecraft.launcher.brand=minecraft-tui", "-Dminecraft.launcher.version=" VERSION);
-	ADD(sv, "-cp", strfmt("%s%s", cp, p.mainjar));
+	ADD(sv, "-cp", cp.v);
 	strvpush(sv, p.mainclass);
 
 	gameargs(sv, &p, in, mode == LDEMO ? jparse(demo) : a, mode, assets);
@@ -252,8 +270,12 @@ stop(int sig)
 {
 	int olderr = errno;
 
-	if (!child)
+	if (sig == SIGTERM)
+		stopped = 1;
+	if (!child) {
+		errno = olderr;
 		return;
+	}
 	if (sig == SIGALRM || alarm(killwait))
 		sig = SIGKILL;
 	if (kill(-child, sig) < 0)
@@ -265,23 +287,41 @@ stop(int sig)
 static void
 spawn(const Inst *in, char *const *argv)
 {
-	pid_t pid = fork();
+	sigset_t set, old;
+	pid_t pid;
 	int st;
 
-	if (pid < 0)
+	fflush(NULL);
+	sigemptyset(&set);
+	sigaddset(&set, SIGTERM);
+	sigaddset(&set, SIGALRM);
+	sigprocmask(SIG_BLOCK, &set, &old);
+	if (stopped) {
+		sigprocmask(SIG_SETMASK, &old, NULL);
+		err("stopped");
+	}
+	if ((pid = fork()) < 0) {
+		sigprocmask(SIG_SETMASK, &old, NULL);
 		syserr("fork");
+	}
 	if (pid == 0) {
 		signal(SIGTERM, SIG_DFL);
+		signal(SIGALRM, SIG_DFL);
 		signal(SIGINT, SIG_DFL);
 		signal(SIGPIPE, SIG_DFL);
 		if (getsid(0) == getppid()) /* on a terminal it has to stay in the foreground */
 			setpgid(0, 0);
-		if (chdir(in->gamedir) == 0)
+		if (chdir(in->gamedir) == 0) {
+			sigprocmask(SIG_SETMASK, &old, NULL);
 			execvp(argv[0], argv);
+		}
 		fprintf(stderr, "%s: %s\n", argv[0], strerror(errno));
 		_exit(127);
 	}
+	if (getsid(0) == getpid())
+		setpgid(pid, pid);
 	child = pid;
+	sigprocmask(SIG_SETMASK, &old, NULL);
 	while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
 		;
 	child = 0;
@@ -309,6 +349,17 @@ rungame(void *arg)
 	spawn(g->in, g->argv.v);
 }
 
+/* the lock file, which the game must not inherit */
+static int
+openpid(const Inst *in, int flags)
+{
+	int fd = open(strfmt("%s/mctui.pid", in->dir), flags, 0600);
+
+	if (fd >= 0)
+		fcntl(fd, F_SETFD, FD_CLOEXEC);
+	return fd;
+}
+
 /* what is left to do once everything is prepared, maybe in a process of its own */
 static void
 supervise(void *arg)
@@ -317,7 +368,8 @@ supervise(void *arg)
 	const Inst *in = g->in;
 	struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
 	struct sigaction sa = { .sa_handler = stop, .sa_flags = SA_RESTART }; /* signal() may be for one time only */
-	int fd = open(strfmt("%s/mctui.pid", in->dir), O_RDWR | O_CREAT | O_CLOEXEC, 0600), log, r;
+	int fd = openpid(in, O_RDWR | O_CREAT), log, devnull, r;
+	char *played;
 	time_t start;
 	size_t i;
 
@@ -327,12 +379,20 @@ supervise(void *arg)
 	if (!g->fg) {
 		if ((log = open(strfmt("%s/mctui.log", in->dir), O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0)
 			syserr("mctui.log");
-		dup2(open("/dev/null", O_RDONLY), 0);
+		if ((devnull = open("/dev/null", O_RDONLY)) < 0)
+			syserr("/dev/null");
+		dup2(devnull, 0);
 		dup2(log, 1);
 		dup2(log, 2);
+		if (devnull > 2)
+			close(devnull);
+		if (log > 2)
+			close(log);
 		for (i = 0; i < g->argv.n; i++)
-			dprintf(1, "%s\n", g->token ? strrepl(g->argv.v[i], g->token, "<token>") : g->argv.v[i]);
+			puts(g->token ? strrepl(g->argv.v[i], g->token, "<token>") : g->argv.v[i]);
+		fflush(stdout);
 	}
+	stopped = 0;
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGALRM, &sa, NULL);
 	signal(SIGINT, SIG_IGN); /* for the game */
@@ -341,10 +401,14 @@ supervise(void *arg)
 	setenv("INST_DIR", in->dir, 1);
 	setenv("INST_MC_DIR", in->gamedir, 1);
 	hook(in, "PreLaunchCommand");
+	if (stopped)
+		err("stopped");
 	start = time(NULL);
 	r = try(rungame, g);
 	instset(in, "lastTimePlayed", strfmt("%ld", (long)(time(NULL) - start)));
-	instset(in, "totalTimePlayed", strfmt("%ld", in->played + (long)(time(NULL) - start)));
+	played = instget(in, "totalTimePlayed"); /* in may be from before the last game */
+	instset(in, "totalTimePlayed", strfmt("%ld", (played ? MAX(atol(played), 0) : 0) + (long)(time(NULL) - start)));
+	stopped = 0;
 	hook(in, "PostExitCommand");
 	if (r < 0)
 		err("%s", errstr);
@@ -360,11 +424,12 @@ launch(const Inst *in, const Json *a, int mode, const char *world, const char *s
 	mkdirs(in->gamedir);
 	launchargv(&g.argv, in, a, mode, world, server);
 	instset(in, "lastLaunchTime", strfmt("%ld000", (long)time(NULL)));
+	fflush(NULL); /* or the forked supervisor would write them again */
 	if (fg) {
 		supervise(&g);
 	} else if (detach()) {
 		if (try(supervise, &g) < 0)
-			dprintf(2, "minecraft-tui: %s\n", errstr);
+			fprintf(stderr, "minecraft-tui: %s\n", errstr);
 		_exit(0);
 	}
 }
@@ -373,7 +438,7 @@ pid_t
 launchpid(const Inst *in)
 {
 	struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
-	int fd = open(strfmt("%s/mctui.pid", in->dir), O_RDONLY | O_CLOEXEC);
+	int fd = openpid(in, O_RDONLY);
 
 	if (fd < 0)
 		return 0;

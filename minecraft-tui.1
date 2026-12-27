@@ -24,6 +24,8 @@ minecraft-tui \- minimal Minecraft launcher
 .B \-L
 .SH DESCRIPTION
 minecraft-tui is a minimal launcher for Minecraft with a curses interface.
+The code is C99 and uses only POSIX.1-2001 (XSI), apart from ncurses, libcurl,
+libarchive and libcrypto.
 It keeps instances, libraries, assets and Java runtimes in a data directory
 laid out like Prism Launcher's, and keeps its accounts in
 .I mctui-accounts.json
@@ -133,7 +135,7 @@ Import a Modrinth
 or a Prism Launcher instance
 .B .zip
 by path; the suffix selects the importer and a leading
-.B \(ti
+.B \(ti/
 is expanded.
 .TP
 .B b
@@ -193,7 +195,7 @@ tab is shown in brackets in the title.
 returns to the instances screen.
 .SS Content tabs
 The first five tabs show the corresponding directory of the instance. On a
-vanilla instance, adding mods is refused until a loader is set.
+vanilla instance, adding mods from Modrinth is refused until a loader is set.
 .TP
 .B Space
 Enable or disable the selected mod, resource pack or shader (first three
@@ -214,12 +216,12 @@ goes back a page. Adding a mod installs its required dependencies too.
 .TP
 .B f
 Add a local file by path, expanding a leading
-.BR \(ti ;
+.BR \(ti/ ;
 for worlds, a directory or zip is accepted.
 .TP
 .B u
-Update all recorded Modrinth projects of the tab to their newest compatible
-versions (first three tabs only).
+Update all recorded, present and enabled Modrinth projects of the tab to
+their newest compatible versions (first three tabs only).
 .TP
 .B o
 Open the tab's directory with the opener, creating it if needed.
@@ -352,7 +354,7 @@ the game directory
 .B minecraft
 or
 .BR .minecraft ,
-the last game output in
+the output of the last background launch in
 .BR mctui.log ,
 installed Modrinth content in
 .BR mctui-mods.json ,
@@ -375,14 +377,14 @@ or
 .IR \(ti /.local/share/PrismLauncher/accounts.json
 when
 .B XDG_DATA_HOME
-is unset. Read only by the import key on the accounts screen and never
+is unset or empty. Read only by the import key on the accounts screen and never
 written by minecraft-tui.
 .PP
 Libraries and assets use the Prism Launcher layout.
 .SH ENVIRONMENT
 .TP
 .B MCTUI_DIR
-Default data directory when
+A nonempty value is the default data directory when
 .B \-d
 is not given.
 .TP
@@ -390,7 +392,8 @@ is not given.
 Overrides
 .B msaclientid
 from
-.BR config.h .
+.B config.h
+when nonempty.
 .TP
 .B XDG_DATA_HOME
 Base for the default data directory and for finding Prism Launcher's
@@ -399,7 +402,7 @@ accounts file.
 .B EDITOR
 Editor for Notes; the editor from
 .B config.h
-is used when unset. May contain arguments.
+is used when unset or empty. May contain arguments.
 .TP
 .B PAGER
 Pager for
@@ -417,7 +420,7 @@ Used for
 expansion, the default data directory and Prism Launcher's accounts file
 when
 .B XDG_DATA_HOME
-is unset.
+is unset or empty.
 .SH CONFIGURATION
 minecraft-tui is configured in
 .BR config.h ,
@@ -426,8 +429,8 @@ which is created from
 on the first build and compiled in. It sets the network URLs, parallel
 download limit and metadata cache age, the Microsoft client id, default
 memory limits and JVM arguments, automatic Java runtime download, the opener,
-editor and pager programs, the refresh interval and the colour table. Rebuild
-after editing it.
+editor and pager programs, the refresh interval, the kill timeout and the
+colour table. Rebuild after editing it.
 .SH NOTES
 Microsoft login needs your own Azure application client id in
 .B msaclientid

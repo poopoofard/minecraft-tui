@@ -3,6 +3,7 @@
 #include <locale.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <wchar.h>
 #include <wctype.h>
 #include "mctui.h"
@@ -50,9 +51,13 @@ put(int y, int x, int max, const char *s)
 static void
 line(int y, int col, const char *s)
 {
-	char *left = xstrdup(s), *right = strchr(left, '\t');
+	char *left, *right;
 	int x;
 
+	if (y < 0 || y >= LINES)
+		return;
+	left = xstrdup(s);
+	right = strchr(left, '\t');
 	attrset(attr[col]);
 	mvhline(y, 0, ' ', COLS);
 	if (!right) {
@@ -70,7 +75,7 @@ prompt(const char *label, const char *init)
 {
 	const char *s = init ? init : "";
 	wchar_t *buf = xcalloc(strlen(s) + 1, sizeof *buf);
-	size_t len, cur, from, start;
+	size_t len, cur, from, start, w;
 	wint_t key;
 	char *out;
 	int r, x;
@@ -86,10 +91,14 @@ prompt(const char *label, const char *init)
 		buf[len] = L'\0';
 		line(LINES - 1, ColNorm, label);
 		x = put(-1, 0, COLS / 2, label);
-		for (start = 0; wcswidth(buf + start, cur - start) >= COLS - x;)
-			start++;
+		for (start = cur, w = 0; start > 0; w += (size_t)r) { /* what fits before the cursor */
+			r = MAX(wcwidth(buf[start - 1]), 0);
+			if ((int)w + r >= COLS - x)
+				break;
+			start--;
+		}
 		mvaddwstr(LINES - 1, x, buf + start);
-		move(LINES - 1, x + wcswidth(buf + start, cur - start));
+		move(LINES - 1, x + (int)w);
 		refresh();
 		if ((r = get_wch(&key)) == ERR)
 			continue;
@@ -147,6 +156,19 @@ moveto(List *l, long i, int dir)
 		l->cur = (size_t)i;
 }
 
+static int
+contains(const char *s, const char *part)
+{
+	size_t n = strlen(part);
+
+	while (*s) {
+		if (!strncasecmp(s, part, n))
+			return 1;
+		s++;
+	}
+	return !n;
+}
+
 static void
 find(List *l)
 {
@@ -154,7 +176,7 @@ find(List *l)
 
 	for (i = 1; *search && i <= l->n; i++) {
 		k = (l->cur + i) % l->n;
-		if (l->v[k].col != ColTitle && strcasestr(l->v[k].text, search)) {
+		if (l->v[k].col != ColTitle && contains(l->v[k].text, search)) {
 			l->cur = k;
 			return;
 		}
@@ -169,10 +191,10 @@ draw(List *l)
 
 	l->top = MIN(l->top, l->cur);
 	l->top = MAX(l->top, l->cur + 1 - MIN(h, l->cur + 1));
-	if (l->top == 1 && l->v[0].col == ColTitle && h > 1 && l->cur < h)
+	if (l->n && l->top == 1 && l->v[0].col == ColTitle && h > 1 && l->cur < h)
 		l->top = 0;
 	erase();
-	line(0, ColTitle, strfmt("%s\t%s", l->title, l->status ? l->status : ""));
+	line(0, ColTitle, strfmt("%s\t%s", l->title ? l->title : "", l->status ? l->status : ""));
 	for (i = l->top; i < l->n && i < l->top + h; i++)
 		line((int)(i - l->top) + 1, i == l->cur ? ColSel : l->v[i].col, l->v[i].text);
 	if (!l->n)
@@ -186,19 +208,31 @@ int
 uilist(List *l)
 {
 	long cur, h;
-	size_t i, n = strlen(l->was);
+	size_t i, n = strlen(l->was), best = (size_t)-1, dist, at = 0, w;
 	char *s;
 	int key;
 
-	if (n && l->n && strncmp(l->v[MIN(l->cur, l->n - 1)].text, l->was, n))
-		for (i = 0; i < l->n; i++)
-			if (l->v[i].col != ColTitle && !strncmp(l->v[i].text, l->was, n))
-				l->cur = i;
+	if (n && l->n) {
+		for (i = 0; i < l->n; i++) {
+			if (l->v[i].col == ColTitle || strncmp(l->v[i].text, l->was, n))
+				continue;
+			w = strcspn(l->v[i].text, "\t");
+			if (n == sizeof l->was - 1 ? w < n : w != n)
+				continue;
+			dist = i > l->cur ? i - l->cur : l->cur - i;
+			if (dist < best) {
+				best = dist;
+				at = i;
+			}
+		}
+		if (best != (size_t)-1)
+			l->cur = at;
+	}
 	for (;;) {
 		moveto(l, (long)l->cur, 1);
 		if (l->n && (l->cur >= l->n || l->v[l->cur].col == ColTitle))
 			moveto(l, (long)l->n - 1, -1);
-		snprintf(l->was, sizeof l->was, "%s", l->n ? l->v[l->cur].text : "");
+		snprintf(l->was, sizeof l->was, "%s", l->n ? l->v[MIN(l->cur, l->n - 1)].text : "");
 		l->was[strcspn(l->was, "\t")] = '\0';
 		draw(l);
 		timeout(uitimeout);
@@ -208,7 +242,7 @@ uilist(List *l)
 			continue;
 		uimsg(ColNorm, "");
 		cur = l->n ? (long)l->cur : 0;
-		h = MAX(LINES - 2, 2);
+		h = MAX(LINES - 2, 1);
 		switch (key) {
 		case 'j': case KEY_DOWN: case CTRL('n'):
 			moveto(l, cur + 1, 1);
@@ -217,10 +251,10 @@ uilist(List *l)
 			moveto(l, cur - 1, -1);
 			break;
 		case CTRL('d'): case KEY_NPAGE:
-			moveto(l, cur + (key == KEY_NPAGE ? h : h / 2), 1);
+			moveto(l, cur + (key == KEY_NPAGE ? h : MAX(h / 2, 1)), 1);
 			break;
 		case CTRL('u'): case KEY_PPAGE:
-			moveto(l, cur - (key == KEY_PPAGE ? h : h / 2), -1);
+			moveto(l, cur - (key == KEY_PPAGE ? h : MAX(h / 2, 1)), -1);
 			break;
 		case 'g': case KEY_HOME:
 			moveto(l, 0, 1);
@@ -229,8 +263,9 @@ uilist(List *l)
 			moveto(l, (long)l->n - 1, -1);
 			break;
 		case '/':
-			if ((s = prompt("/", NULL)))
-				snprintf(search, sizeof search, "%s", s);
+			if (!(s = prompt("/", NULL)))
+				break;
+			snprintf(search, sizeof search, "%s", s);
 			/* FALLTHROUGH */
 		case 'n':
 			find(l);

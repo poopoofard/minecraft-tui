@@ -68,7 +68,7 @@ CF="-m64 -std=gnu11 -O2 -fPIC -pthread -DNDEBUG -D_GNU_SOURCE -D_FILE_OFFSET_BIT
 JF="-include $W/compat.h -DLWJGL_LINUX -DLWJGL_x64 -I$W/inc -I$J -I$J/freebsd -I$L/core/src/main/c -I$L/core/src/main/c/linux"
 fail=0
 objs() { # name flags sources...
-	local n=$1 f=$2; shift 2; mkdir -p "$W/$n"
+	n=$1 f=$2; shift 2; mkdir -p "$W/$n"
 	cat >"$W/cc" <<-EOF
 		o=$W/$n/\$(basename \$1).o
 		cc $CF $f -c -o \$o \$1 2>\$o.err || { echo "FAILED \$1"; grep error: \$o.err; exit 1; }
@@ -76,7 +76,7 @@ objs() { # name flags sources...
 	printf '%s\n' "$@" | xargs -P "$N" -n 1 sh "$W/cc" || fail=1
 }
 lib() { # name flags libs sources...
-	local n=$1 f=$2 l=$3; shift 3; objs $n "$f" "$@"
+	n=$1 f=$2 l=$3; shift 3; objs $n "$f" "$@"
 	cc -m64 -shared -pthread -Wl,-z,defs -Wl,-soname,lib$n.so -o "$OUT/lib$n.so" "$W/$n"/*.o $l >"$W/$n.log" 2>&1 &&
 		echo "built lib$n.so" || { head -15 "$W/$n.log"; echo "NOT BUILT lib$n.so"; fail=1; }
 }

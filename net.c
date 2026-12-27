@@ -1,6 +1,7 @@
 /* See LICENSE file for copyright and license details. */
 #include <curl/curl.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "mctui.h"
@@ -12,8 +13,18 @@ typedef struct {
 } Fetch;
 
 typedef struct {
+	Buf buf;
+	const char *p; /* n more bytes for it */
+	size_t n;
+	int bad;
+} Body;
+
+typedef struct {
 	CURLM *m;
 	Dls *d;
+	Dl **wait;    /* files waiting for another try */
+	long *waitat; /* and when (ms) */
+	size_t nwait;
 } Batch;
 
 int (*progress)(const char *what, long done, long total);
@@ -31,9 +42,41 @@ tick(void *data, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_
 	return cancelled |= progress && progress(what, done, total);
 }
 
+static void
+append(void *arg)
+{
+	Body *b = arg;
+
+	bufadd(&b->buf, b->p, b->n);
+}
+
+/* err() must not jump out of curl */
+static size_t
+receive(char *p, size_t size, size_t n, void *arg)
+{
+	Body *b = arg;
+
+	b->p = p;
+	b->n = size * n;
+	if (try(append, b) < 0) {
+		b->bad = 1;
+		return 0;
+	}
+	return b->n;
+}
+
+static long
+nowms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 /* set up a new handle, or c again, which keeps its connections open */
 static CURL *
-newcurl(CURL *c, const char *url, FILE *f)
+newcurl(CURL *c, const char *url, void *f)
 {
 	if (!f || (!c && !(c = curl_easy_init())))
 		err("out of memory");
@@ -50,6 +93,7 @@ newcurl(CURL *c, const char *url, FILE *f)
 	curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
 	curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
 	curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, tick);
+	curl_easy_setopt(c, CURLOPT_PIPEWAIT, 1L);
 	return c;
 }
 
@@ -58,13 +102,13 @@ http(const char *url, const char **hdrs, const char *post, long *status)
 {
 	static CURL *c;
 	struct curl_slist *sl = NULL;
-	char *buf = NULL, *body;
-	size_t n = 0;
-	FILE *f = open_memstream(&buf, &n);
+	Body body = { 0 };
 	CURLcode r;
 	long code = 0;
 
-	c = newcurl(c, url, f);
+	bufadd(&body.buf, "", 0); /* it may stay empty */
+	c = newcurl(c, url, &body);
+	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, receive);
 	what = url;
 	files = cancelled = 0;
 	for (; hdrs && *hdrs; hdrs++)
@@ -75,18 +119,18 @@ http(const char *url, const char **hdrs, const char *post, long *status)
 	r = curl_easy_perform(c);
 	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
 	curl_slist_free_all(sl);
-	fclose(f);
-	body = r == CURLE_OK ? substrdup(buf, n) : NULL;
-	free(buf);
 	if (cancelled)
 		err("cancelled");
-	if (r != CURLE_OK)
+	if (r != CURLE_OK) {
+		if (body.bad)
+			err("%s", errstr);
 		err("%s: %s", url, curl_easy_strerror(r));
+	}
 	if (!status && code >= 400)
 		err("%s: HTTP %ld", url, code);
 	if (status)
 		*status = code;
-	return body;
+	return body.buf.v;
 }
 
 static void
@@ -100,16 +144,33 @@ dofetch(void *arg)
 		writefile(f->path, body, strlen(body), 0644);
 }
 
+static void
+loadcache(void *arg)
+{
+	Fetch *f = arg;
+
+	f->j = jload(f->path);
+}
+
 Json *
 fetch(const char *url, const char *path, long maxage)
 {
 	Fetch f = { url, path, NULL };
 	struct stat st;
+	char e[sizeof errstr];
 
-	if (path && stat(path, &st) == 0 && time(NULL) - st.st_mtime < maxage)
-		return jload(path);
-	if (try(dofetch, &f) < 0 && (cancelled || !path || !(f.j = jload(path))))
-		err("%s", errstr);
+	if (path && stat(path, &st) == 0 && time(NULL) - st.st_mtime < maxage) {
+		if (try(loadcache, &f) == 0 && f.j)
+			return f.j;
+		f.j = NULL;
+	}
+	if (try(dofetch, &f) < 0) {
+		if (cancelled || !path)
+			err("%s", errstr);
+		strcpy(e, errstr);
+		if (try(loadcache, &f) < 0 || !f.j)
+			err("%s", e);
+	}
 	return f.j;
 }
 
@@ -130,18 +191,34 @@ dlcmp(const void *a, const void *b)
 	return r ? r : !x->sum - !y->sum; /* of duplicates use the one that can be checked */
 }
 
+typedef struct {
+	const char *alg, *path, *sum;
+} Hash;
+
+static void
+dohash(void *arg)
+{
+	Hash *h = arg;
+
+	h->sum = hashfile(h->alg, h->path);
+}
+
 static int
 valid(const Dl *d, const char *path, int full)
 {
-	void *mark = memmark();
 	struct stat st;
-	size_t len;
-	char *buf;
+	Hash h;
+	void *mark;
 	int ok = stat(path, &st) == 0 && S_ISREG(st.st_mode) && (d->size <= 0 || st.st_size == d->size);
 
-	if (ok && d->sum && (full || d->size <= 0))
-		ok = (buf = readfile(path, &len)) && !strcasecmp(hash(strlen(d->sum) == 64 ? "SHA256" : "SHA1", buf, len), d->sum);
-	memfree(mark);
+	if (ok && d->sum && (full || d->size <= 0)) {
+		h.alg = strlen(d->sum) == 64 ? "SHA256" : "SHA1";
+		h.path = path;
+		h.sum = NULL;
+		mark = memmark();
+		ok = try(dohash, &h) == 0 && h.sum && !strcasecmp(h.sum, d->sum);
+		memfree(mark);
+	}
 	return ok;
 }
 
@@ -153,7 +230,13 @@ start(CURLM *m, Dl *d)
 	mkparent(part);
 	if (!(d->fp = fopen(part, "wb")))
 		syserr(part);
-	d->easy = newcurl(NULL, d->url, d->fp);
+	if (!(d->easy = curl_easy_init())) {
+		fclose(d->fp);
+		d->fp = NULL;
+		unlink(part);
+		err("out of memory");
+	}
+	newcurl(d->easy, d->url, d->fp);
 	curl_easy_setopt(d->easy, CURLOPT_FAILONERROR, 1L);
 	curl_easy_setopt(d->easy, CURLOPT_PRIVATE, d);
 	curl_multi_add_handle(m, d->easy);
@@ -162,31 +245,49 @@ start(CURLM *m, Dl *d)
 static int
 stop(CURLM *m, Dl *d)
 {
+	int r;
+
 	curl_multi_remove_handle(m, d->easy);
 	curl_easy_cleanup(d->easy);
 	d->easy = NULL;
-	return fclose(d->fp);
+	r = fclose(d->fp);
+	d->fp = NULL;
+	return r;
 }
 
 static void
-finish(CURLM *m, Dl *d, CURLcode res)
+finish(Batch *b, Dl *d, CURLcode res)
 {
 	char *part = strfmt("%s.part", d->path);
+	long code = 0;
+	int retry;
 
-	if (stop(m, d) && res == CURLE_OK)
+	if (res == CURLE_HTTP_RETURNED_ERROR)
+		curl_easy_getinfo(d->easy, CURLINFO_RESPONSE_CODE, &code);
+	if (stop(b->m, d) && res == CURLE_OK)
 		res = CURLE_WRITE_ERROR;
+	retry = res != CURLE_HTTP_RETURNED_ERROR || code == 408 || code == 429 ||
+	        code < 400 || code >= 500;
 	if (res == CURLE_OK && valid(d, part, 1)) {
 		if ((d->exec && chmod(part, 0755) < 0) || rename(part, d->path) < 0) {
 			unlink(part);
 			err("%s: cannot create it", d->path);
 		}
 		done++;
-	} else if (++d->tries < 3 && !cancelled) {
-		start(m, d);
+	} else if (retry && ++d->tries < 3 && !cancelled) {
+		unlink(part);
+		if ((b->nwait & (b->nwait + 1)) == 0) {
+			b->wait = xrealloc(b->wait, (b->nwait + 1) * 2 * sizeof *b->wait);
+			b->waitat = xrealloc(b->waitat, (b->nwait + 1) * 2 * sizeof *b->waitat);
+		}
+		b->wait[b->nwait] = d;
+		b->waitat[b->nwait++] = nowms() + 200 * d->tries;
 	} else {
 		unlink(part);
 		if (cancelled)
 			err("cancelled");
+		if (res == CURLE_HTTP_RETURNED_ERROR)
+			err("%s: HTTP %ld", d->url, code);
 		err("%s: %s", d->url, res == CURLE_OK ? "wrong size or checksum" : curl_easy_strerror(res));
 	}
 }
@@ -197,10 +298,22 @@ dlloop(void *arg)
 	Batch *b = arg;
 	Dl *v = b->d->v, *d;
 	CURLMsg *msg;
-	size_t next = 0;
+	size_t next = 0, i;
+	long now;
 	int active = 0, n;
 
 	while (done < total && !tick(NULL, 0, 0, 0, 0)) {
+		now = nowms();
+		for (i = 0; i < b->nwait && active < MAX(maxconns, 1); ) {
+			if (b->waitat[i] <= now) {
+				start(b->m, b->wait[i]);
+				active++;
+				b->wait[i] = b->wait[--b->nwait];
+				b->waitat[i] = b->waitat[b->nwait];
+			} else {
+				i++;
+			}
+		}
 		for (; active < MAX(maxconns, 1) && next < b->d->n; next++) {
 			d = &v[next];
 			if (next && !strcmp(d->path, d[-1].path)) {
@@ -217,10 +330,10 @@ dlloop(void *arg)
 		curl_multi_perform(b->m, &n);
 		while ((msg = curl_multi_info_read(b->m, &n))) {
 			curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &d);
-			finish(b->m, d, msg->data.result);
+			finish(b, d, msg->data.result);
 			active -= !d->easy;
 		}
-		curl_multi_poll(b->m, NULL, 0, active ? 100 : 0, NULL);
+		curl_multi_poll(b->m, NULL, 0, active || b->nwait ? 100 : 0, NULL);
 	}
 	if (cancelled)
 		err("cancelled");
@@ -229,10 +342,12 @@ dlloop(void *arg)
 void
 dlrun(Dls *d, const char *name)
 {
-	Batch b = { curl_multi_init(), d };
+	Batch b = { curl_multi_init(), d, NULL, NULL, 0 };
 	size_t i;
 	int r;
 
+	if (!b.m)
+		err("out of memory");
 	what = name;
 	files = 1;
 	done = cancelled = 0;

@@ -12,9 +12,10 @@ INCS = `$(PKG_CONFIG) --cflags $(PKGS)`
 LIBS = `$(PKG_CONFIG) --libs $(PKGS)`
 
 # flags
-CPPFLAGS = -D_DEFAULT_SOURCE -D__EXTENSIONS__ -U_XOPEN_SOURCE -D_XOPEN_SOURCE=700 -D_FILE_OFFSET_BITS=64 -DVERSION=\"$(VERSION)\"
-CFLAGS = -std=c99 -pedantic -Wall -Wextra -Wno-unused-parameter -Os $(INCS) $(CPPFLAGS)
-LDFLAGS = $(LIBS)
+# POSIX.1-2001 with XSI, whatever the .pc files say; __EXTENSIONS__ is for the headers of libraries on illumos
+CPPFLAGS = -U_DEFAULT_SOURCE -U_XOPEN_SOURCE -D_XOPEN_SOURCE=600 -D__EXTENSIONS__ -DNCURSES_WIDECHAR=1 \
+	-D_FILE_OFFSET_BITS=64
+CFLAGS = -std=c99 -pedantic -Wall -Wextra -Wno-unused-parameter -Os $(INCS)
 
 CC = cc
 

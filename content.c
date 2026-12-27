@@ -1,6 +1,7 @@
 /* See LICENSE file for copyright and license details. */
 #include <libgen.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "mctui.h"
@@ -8,7 +9,14 @@
 typedef struct {
 	const char *path;
 	const char *name, *version;
+	char *raw[6];
+	int slow;
 } Meta;
+
+static const char *const metanames[] = {
+	"fabric.mod.json", "quilt.mod.json", "mcmod.info",
+	"META-INF/mods.toml", "META-INF/neoforge.mods.toml", "META-INF/MANIFEST.MF", NULL
+};
 
 const char *const contentdir[CLAST] = { "mods", "resourcepacks", "shaderpacks", "saves", "screenshots" };
 
@@ -17,46 +25,68 @@ tomlget(const char *s, const char *key)
 {
 	char *copy = xstrdup(s), *l, *end, k[32], quote[2], val[256];
 
-	while ((l = strsep(&copy, "\n")))
+	while ((l = strtoken(&copy, "\n")))
 		if (sscanf(l, " %31[A-Za-z] = %1[\"']%255[^\r]", k, quote, val) == 3 &&
 		    !strcmp(k, key) && (end = strchr(val, *quote)))
 			return substrdup(val, (size_t)(end - val));
 	return NULL;
 }
 
+static void
+readall(void *arg)
+{
+	Meta *m = arg;
+
+	zipreads(m->path, metanames, m->raw);
+}
+
+/* a candidate's contents: from the one zipreads() pass, or one by one if that was not complete,
+ * because of fabric.mod.json or an unreadable member that the precedence would not have needed */
+static char *
+metaread(Meta *m, size_t i)
+{
+	return m->slow ? zipread(m->path, metanames[i]) : m->raw[i];
+}
+
 /* the name and version a mod gives itself, in the format of whichever loader it is for */
 static void
 readmeta(void *arg)
 {
-	static const char *const toml[] = { "META-INF/mods.toml", "META-INF/neoforge.mods.toml" };
 	Meta *m = arg;
 	Json *j;
 	char *s, *p;
+	void *mark;
 	size_t i;
 
-	if ((s = zipread(m->path, "fabric.mod.json"))) {
+	mark = memmark();
+	if (try(readall, m) < 0) {
+		m->slow = 1;
+		memfree(mark); /* drop anything read before the broken member */
+	}
+	if ((s = metaread(m, 0))) {
 		j = jparse(s);
 		m->name = jstr(j, "name");
 		m->version = jstr(j, "version");
-	} else if ((s = zipread(m->path, "quilt.mod.json"))) {
+		m->slow = 1;
+	} else if ((s = metaread(m, 1))) {
 		j = jget(jparse(s), "quilt_loader");
 		m->name = jstr(jget(j, "metadata"), "name");
 		m->version = jstr(j, "version");
-	} else if ((s = zipread(m->path, "mcmod.info"))) {
+	} else if ((s = metaread(m, 2))) {
 		j = jparse(s);
 		j = j->type == JARR ? j : jget(j, "modList");
 		m->name = jstr(j ? j->child : NULL, "name");
 		m->version = jstr(j ? j->child : NULL, "version");
 	}
-	for (i = 0; !m->name && i < LEN(toml); i++) {
-		if (!(s = zipread(m->path, toml[i])))
+	for (i = 0; !m->name && i < 2; i++) {
+		if (!(s = metaread(m, 3 + i)))
 			continue;
 		m->name = tomlget(s, "displayName");
 		m->version = tomlget(s, "version");
 	}
 	if (m->version && strstr(m->version, "${")) {
 		m->version = NULL;
-		s = zipread(m->path, "META-INF/MANIFEST.MF");
+		s = metaread(m, 5);
 		if (s && (p = strstr(s, "Implementation-Version: ")))
 			m->version = substrdup(p + 24, strcspn(p + 24, "\r\n"));
 	}

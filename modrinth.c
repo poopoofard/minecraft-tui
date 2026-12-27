@@ -10,9 +10,23 @@ typedef struct {
 	Inst in;
 } Pack;
 
+typedef struct {
+	const Inst *in;
+	int kind, n;     /* n: updated so far */
+	const Json *rec; /* the one to update */
+} Update;
+
 static const char *const types[] = {
 	[CMODS] = "mod", [CRESOURCE] = "resourcepack", [CSHADER] = "shader", [CLAST] = "modpack"
 };
+
+static const char *
+gamever(const Inst *in)
+{
+	if (!in->mcver)
+		err("%s has no Minecraft version, choose one in the settings", in->name);
+	return in->mcver;
+}
 
 /* the loaders whose mods an instance can use as list items: prefix and name in quotes */
 static char *
@@ -29,7 +43,7 @@ mrsearch(int kind, const Inst *in, const char *query, int offset)
 	char *facets = strfmt("[\"project_type:%s\"]", types[kind]);
 
 	if (in)
-		facets = strfmt("%s,[\"versions:%s\"]", facets, in->mcver);
+		facets = strfmt("%s,[\"versions:%s\"]", facets, gamever(in));
 	if (in && in->loader && kind == CMODS)
 		facets = strfmt("%s,[%s]", facets, loaderlist(in, "categories:"));
 	return jget(fetch(strfmt("%s/search?query=%s&limit=50&offset=%d&index=%s&facets=%s", modrinthurl,
@@ -43,7 +57,7 @@ mrversions(int kind, const Inst *in, const char *project)
 	char *url = strfmt("%s/project/%s/version?", modrinthurl, urlencode(project));
 
 	if (in)
-		url = strfmt("%sgame_versions=%s", url, urlencode(strfmt("[\"%s\"]", in->mcver)));
+		url = strfmt("%sgame_versions=%s", url, urlencode(strfmt("[\"%s\"]", gamever(in))));
 	if (in && in->loader && kind == CMODS)
 		url = strfmt("%s&loaders=%s", url, urlencode(strfmt("[%s]", loaderlist(in, ""))));
 	return fetch(url, NULL, 0);
@@ -150,31 +164,52 @@ mrinstall(const Inst *in, int kind, const Json *version)
 	return name;
 }
 
+static void
+updateone(void *arg)
+{
+	Update *u = arg;
+	const Json *v, *new, *versions = mrversions(u->kind, u->in, u->rec->key);
+
+	jforeach(v, versions)
+		if (streq(jstr(v, "id"), jstr(u->rec, "version")))
+			break;
+	new = newest(versions, v && !streq(jstr(v, "version_type"), "release"));
+	/* they are sorted by date, never go back */
+	for (; v && v != new; v = v->next)
+		;
+	if (new && !v) {
+		mrinstall(u->in, u->kind, new);
+		u->n++;
+	}
+}
+
 int
 mrupdate(const Inst *in, int kind)
 {
-	const Json *j, *v, *new, *versions, *rec = jloadobj(recpath(in));
-	char *path;
-	int n = 0;
+	const Json *j, *rec = jloadobj(recpath(in));
+	Update u = { .in = in, .kind = kind };
+	const char *path, *failed = NULL;
+	int bad = 0, row = 0; /* failures, and those without a success in between */
 
 	jforeach(j, rec) {
 		path = installed(rec, in, j->key);
 		if (!path || (int)jnum(j, "kind") != kind || hassuffix(path, ".disabled"))
 			continue;
-		versions = mrversions(kind, in, j->key);
-		jforeach(v, versions)
-			if (streq(jstr(v, "id"), jstr(j, "version")))
-				break;
-		new = newest(versions, v && !streq(jstr(v, "version_type"), "release"));
-		/* they are sorted by date, never go back */
-		for (; v && v != new; v = v->next)
-			;
-		if (new && !v) {
-			mrinstall(in, kind, new);
-			n++;
+		u.rec = j;
+		if (try(updateone, &u) == 0) {
+			row = 0;
+			continue;
 		}
+		if (streq(errstr, "cancelled"))
+			err("%s", errstr);
+		bad++;
+		failed = failed ? failed : strfmt("%s: %s", jstr(j, "file"), errstr);
+		if (++row == 3) /* it is not about single projects */
+			break;
 	}
-	return n;
+	if (bad)
+		err("%d updated, %d failed%s: %s", u.n, bad, row == 3 ? ", gave up" : "", failed);
+	return u.n;
 }
 
 /* recognise files of a pack that come from modrinth, so they can be updated */

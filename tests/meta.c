@@ -349,7 +349,7 @@ main(void)
 	char tmpl[] = "./tmp/meta-XXXXXX";
 	char *dir;
 	mkdirs("./tmp");
-	CHECK((dir = mkdtemp(tmpl)));
+	CHECK((dir = tempdir(tmpl)));
 	setenv("HOME", dir, 1);
 	setenv("XDG_DATA_HOME", dir, 1);
 	setenv("MCTUI_DIR", dir, 1);

@@ -134,7 +134,7 @@ allowed(const Json *lib)
 {
 	const Json *r, *rules = jget(lib, "rules");
 	const char *os;
-	int allow = !rules;
+	int allow = !rules || !rules->child;
 
 	jforeach(r, rules) {
 		os = jstr(jget(r, "os"), "name");
@@ -178,7 +178,7 @@ splitname(const Json *lib, char **name)
 	if (ext)
 		*ext++ = '\0';
 	for (i = 0; i < 4; i++)
-		name[i] = strsep(&s, ":");
+		name[i] = strtoken(&s, ":");
 	name[4] = ext ? ext : "jar";
 	if (!name[2])
 		err("invalid library name %s", name[0]);
@@ -318,6 +318,8 @@ merge(Profile *p, Libs *libs, const Comp *c, const Inst *in)
 	append(&p->tweakers, jget(j, "+tweakers"));
 	append(&p->traits, jget(j, "+traits"));
 	jforeach(e, jget(j, "libraries"))
+		addlib(libs, in, e);
+	jforeach(e, jget(j, "+libraries"))
 		addlib(libs, in, e);
 	jforeach(e, jget(j, "jarMods"))
 		addone(p, in, &p->jarmods, e);

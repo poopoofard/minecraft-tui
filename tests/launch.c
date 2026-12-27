@@ -1,5 +1,6 @@
 /* See LICENSE file for copyright and license details. */
 #include "test.h"
+#include <fcntl.h>
 #include <sys/stat.h>
 static void putfile(const char *path, const char *s, mode_t mode) { writefile(path, s, strlen(s), mode); }
 static char *mkartifact(const char *name, const char *rel, const char *data)
@@ -44,15 +45,14 @@ static const char *nextarg(const Strv *sv, const char *key)
 { int i = argidx(sv, key); return i >= 0 && (size_t)(i + 1) < sv->n ? sv->v[i + 1] : NULL; }
 static Strv mkargv(const Inst *in, const Json *a, int mode, const char *world, const char *server)
 { Strv sv = { 0 }; launchargv(&sv, in, a, mode, world, server); return sv; }
-/* FAILS() bodies must not capture locals: ASan's fake stack is not executable */
 static Strv *g_av; static const Inst *g_in; static const Json *g_a; static int g_mode;
 static const char *g_world, *g_server;
 static void callargv(void) { launchargv(g_av, g_in, g_a, g_mode, g_world, g_server); }
 static void calllaunch(void) { launch(g_in, g_a, g_mode, g_world, g_server, 0); }
 static int badargv(const Inst *in, const Json *a, int m, const char *w, const char *s)
-{ Strv sv = { 0 }; g_av = &sv; g_in = in; g_a = a; g_mode = m; g_world = w; g_server = s; errstr[0] = 0; return FAILS(callargv()); }
+{ Strv sv = { 0 }; g_av = &sv; g_in = in; g_a = a; g_mode = m; g_world = w; g_server = s; errstr[0] = 0; TRY(callargv()); return failed; }
 static int badlaunch(const Inst *in, const Json *a)
-{ g_in = in; g_a = a; g_mode = LONLINE; g_world = g_server = NULL; errstr[0] = 0; return FAILS(calllaunch()); }
+{ g_in = in; g_a = a; g_mode = LONLINE; g_world = g_server = NULL; errstr[0] = 0; TRY(calllaunch()); return failed; }
 static void waitgone(const Inst *in)
 {
 	int i;
@@ -63,7 +63,7 @@ static void testargv(Inst *in, Json *a, const char *java)
 {
 	static const char *const flags[] = { "-Duser.language=en", "-Dinst.jvm=1",
 		"-Dinst.quoted=two words", "-Dminecraft.launcher.brand=minecraft-tui",
-		"-Dminecraft.launcher.version=" VERSION };
+		("-Dminecraft.launcher.version=" VERSION) };
 	static const char *const nopts[] = { "java.library.path", "jna.tmpdir",
 		"org.lwjgl.system.SharedLibraryExtractPath", "io.netty.native.workdir" };
 	const char *nat = strfmt("%s/natives", in->dir), *uuid = jstr(a, "uuid"), *assets = datapath("assets");
@@ -130,6 +130,13 @@ static void testsettings(Inst *in, Json *a, const char *java)
 	instset(in, "OverrideJavaLocation", "true"); instset(in, "OverrideMemory", "true");
 	instset(in, "MinMemAlloc", "256"); instset(in, "MaxMemAlloc", "1024");
 	instset(in, "OverrideJavaArgs", "true"); instset(in, "JvmArgs", "-Dinst.jvm=1 '-Dinst.quoted=two words'");
+	instset(in, "MinMemAlloc", "0"); instset(in, "MaxMemAlloc", "lots");
+	av = mkargv(in, a, LONLINE, NULL, NULL);
+	CHECK(!strcmp(av.v[1], "-Xms512m") && !strcmp(av.v[2], "-Xmx4096m"));
+	instset(in, "MinMemAlloc", "128x"); instset(in, "MaxMemAlloc", "-5");
+	av = mkargv(in, a, LONLINE, NULL, NULL);
+	CHECK(!strcmp(av.v[1], "-Xms512m") && !strcmp(av.v[2], "-Xmx4096m"));
+	instset(in, "MinMemAlloc", "256"); instset(in, "MaxMemAlloc", "1024");
 	instset(in, "OverrideWindow", "true"); instset(in, "MinecraftWinWidth", "854");
 	instset(in, "MinecraftWinHeight", "480"); instset(in, "WrapperCommand", NULL); instset(in, "OverrideCommands", "true");
 }
@@ -159,6 +166,12 @@ static void testold(Inst *in, Json *a, const char *java)
 	CHECK(streq(nextarg(&av, "--server"), "::1") && streq(nextarg(&av, "--port"), "12345"));
 	av = mkargv(in, a, LONLINE, NULL, "[::1]");
 	CHECK(streq(nextarg(&av, "--server"), "::1") && streq(nextarg(&av, "--port"), "25565"));
+	av = mkargv(in, a, LONLINE, NULL, "[::1]:");
+	CHECK(streq(nextarg(&av, "--server"), "::1") && streq(nextarg(&av, "--port"), "25565"));
+	av = mkargv(in, a, LONLINE, NULL, "::1");
+	CHECK(streq(nextarg(&av, "--server"), "::1") && streq(nextarg(&av, "--port"), "25565"));
+	av = mkargv(in, a, LONLINE, NULL, "[2001:db8::1]:25566");
+	CHECK(streq(nextarg(&av, "--server"), "2001:db8::1") && streq(nextarg(&av, "--port"), "25566"));
 }
 
 static void testforge(Inst *in, Json *a, const char *java)
@@ -181,6 +194,16 @@ static char *readout(const Inst *in, const char *name)
 	CHECK(s);
 	return s;
 }
+static int countstr(const char *s, const char *needle)
+{
+	size_t n = strlen(needle);
+	int c = 0;
+	while ((s = strstr(s, needle))) {
+		c++;
+		s += n;
+	}
+	return c;
+}
 static void checkrun(const Inst *in, const Strv *exp, const char *java)
 {
 	static const char *keys[] = { "INST_NAME", "INST_ID", "INST_DIR", "INST_MC_DIR", "INST_JAVA" };
@@ -201,6 +224,13 @@ static void checkrun(const Inst *in, const Strv *exp, const char *java)
 	buf = readfile(strfmt("%s/mctui.log", in->dir), NULL);
 	CHECK(buf && !strstr(buf, "SECRETTOKEN") && strstr(buf, "<token>"));
 	CHECK(strstr(buf, java) && strstr(buf, "-Xms256m"));
+	CHECK(!strstr(buf, "PARENTBUF"));
+	buf = readfile(strfmt("%s/fd.out", in->gamedir), NULL);
+	if (buf) {
+		CHECK(countstr(buf, "mctui.log") == 2);
+		CHECK(countstr(buf, "/dev/null") == 1);
+		CHECK(countstr(buf, "mctui.pid") == 0);
+	}
 }
 static void checkhookenv(const Inst *in, const char *name, const char *java)
 {
@@ -214,13 +244,32 @@ static void testrun(Inst *in, Json *a, const char *java)
 {
 	Strv exp = mkargv(in, a, LONLINE, NULL, NULL);
 	char *path = strfmt("%s/sleepsec", in->gamedir), *s;
+	int saved, devnull;
 	size_t i;
 
 	putfile(path, "10", 0644);
 	instset(in, "totalTimePlayed", "5");
 	instload(in, in->id);
 	CHECK(launchpid(in) == 0);
+	fflush(stdout);
+	saved = dup(1);
+	devnull = open("/dev/null", O_WRONLY);
+	if (saved >= 0)
+		fcntl(saved, F_SETFD, FD_CLOEXEC);
+	if (devnull >= 0)
+		fcntl(devnull, F_SETFD, FD_CLOEXEC);
+	if (saved >= 0 && devnull >= 0) {
+		dup2(devnull, 1);
+		fputs("PARENTBUF", stdout); /* must not reach the child's log */
+	}
 	launch(in, a, LONLINE, NULL, NULL, 0);
+	fflush(stdout);
+	if (saved >= 0) {
+		dup2(saved, 1);
+		close(saved);
+	}
+	if (devnull >= 0)
+		close(devnull);
 	for (i = 0; i < 100 && !exists(strfmt("%s/started", in->gamedir)); i++) usleep(10000);
 	CHECK(exists(strfmt("%s/started", in->gamedir)) && launchpid(in) > 0);
 	CHECK(badlaunch(in, a) && errstr[0] && launchpid(in) > 0);
@@ -233,6 +282,23 @@ static void testrun(Inst *in, Json *a, const char *java)
 	CHECK(exists(strfmt("%s/premarker", in->gamedir)) && exists(strfmt("%s/postmarker", in->gamedir)));
 	CHECK((s = instget(in, "lastLaunchTime")) && strtol(s, NULL, 10) > 0);
 	unlink(path);
+}
+static void testsignal(Inst *in, Json *a)
+{
+	int i;
+
+	instset(in, "PreLaunchCommand", "trap 'exit 0' TERM; echo sig > sighook; while :; do sleep 1; done");
+	unlink(strfmt("%s/started", in->gamedir));
+	unlink(strfmt("%s/sighook", in->gamedir));
+	CHECK(launchpid(in) == 0);
+	launch(in, a, LONLINE, NULL, NULL, 0);
+	for (i = 0; i < 500 && !exists(strfmt("%s/sighook", in->gamedir)); i++) usleep(20000);
+	CHECK(exists(strfmt("%s/sighook", in->gamedir)) && launchpid(in) > 0);
+	launchkill(in);
+	waitgone(in);
+	CHECK(!exists(strfmt("%s/started", in->gamedir)));
+	unlink(strfmt("%s/sighook", in->gamedir));
+	instset(in, "PreLaunchCommand", "echo pre > premarker; env | grep '^INST_' | sort > preenv");
 }
 /* behaviours the old launcher had; checked last so earlier checks still run */
 static void testbugs(Inst *in, Json *a)
@@ -408,7 +474,7 @@ int main(void)
 
 	mkdir("tmp", 0755);
 	CHECK(isdir("tmp"));
-	root = mkdtemp(tmpl);
+	root = tempdir(tmpl);
 	CHECK(root && getcwd(cwd, sizeof cwd));
 	ddir = strfmt("%s/%s/data dir", cwd, root);
 	mkdirs(ddir);
@@ -422,6 +488,7 @@ int main(void)
 	    "\texit 0;;\nesac\n"
 	    "printf '%s\\n' \"$@\" > args.out\npwd > cwd.out\n"
 	    "{ printf '|'; env | grep '^INST_' | sort | tr '\\n' '|'; } > env.out\n"
+	    "if [ -d /proc/$$/fd ]; then ls -l /proc/$$/fd > fd.out; fi\n"
 	    "touch started\n[ -f sleepsec ] && sleep \"$(cat sleepsec)\"\nexit 0\n";
 	putfile(java, script, 0755);
 	instset(&in, "JavaPath", java);
@@ -441,6 +508,7 @@ int main(void)
 	buf = readfile(strfmt("%s/libraries/org/test/alpha/1.0/alpha-1.0.jar", ddir), &n);
 	CHECK(buf && n == 5 && !memcmp(buf, "alpha", 5));
 	testbugs(&in, a);
+	testsignal(&in, a);
 #ifdef __sun
 	testsun(a, java);
 #elif defined(__FreeBSD__)

@@ -12,9 +12,14 @@
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #endif
+#ifdef __GNUC__
 #define NORETURN __attribute__((noreturn))
+#else
+#define NORETURN
+#endif
 /* append an item to any zero-initialised struct { T *v; size_t n; } */
-#define PUSH(a, ...) ((a)->v = xrealloc((a)->v, ((a)->n + 1) * sizeof *(a)->v), \
+#define PUSH(a, ...) ((a)->v = (a)->n & ((a)->n + 1) ? (a)->v : \
+	xrealloc((a)->v, ((a)->n + 1) * 2 * sizeof *(a)->v), \
 	(a)->v[(a)->n++] = (__VA_ARGS__))
 
 /* growable NULL-terminated string vector; zero-initialise before use */
@@ -22,6 +27,12 @@ typedef struct {
 	char **v;
 	size_t n;
 } Strv;
+
+/* growable bytes with a NUL after them; zero-initialise before use, v is NULL until the first bufadd() */
+typedef struct {
+	char *v;
+	size_t n, size;
+} Buf;
 
 /* Errors: err() formats errstr and jumps back to the innermost try(), which then returns -1.
  * Outside of any try() it prints the message and exits. So no function has to pass errors on;
@@ -42,12 +53,14 @@ char *xstrdup(const char *s); /* NULL -> NULL */
 char *substrdup(const char *s, size_t n);
 
 char *strfmt(const char *fmt, ...);
+char *strtoken(char **s, const char *delim); /* strsep(), which is not in POSIX */
 char *strrepl(const char *s, const char *from, const char *to); /* all occurrences */
 int hassuffix(const char *s, const char *suffix); /* ignores case */
 int streq(const char *a, const char *b); /* 0 if either is NULL */
 char *urlencode(const char *s);
 char *pututf8(char *o, unsigned cp); /* writes 1-4 bytes, returns the end; no NUL */
 
+void bufadd(Buf *b, const void *p, size_t n);
 void strvpush(Strv *sv, const char *s); /* keeps v[n] == NULL; does not copy */
 void strvadd(Strv *sv, const char *const *more); /* NULL-terminated */
 #define ADD(sv, ...) strvadd(sv, (const char *[]){ __VA_ARGS__, NULL })
@@ -70,6 +83,7 @@ int safepath(const char *rel);
 int safename(const char *s); /* safepath without slashes and leading dot */
 
 char *hash(const char *alg, const void *buf, size_t len); /* lowercase hex; alg: "SHA1", "SHA256", "MD5" */
+char *hashfile(const char *alg, const char *path); /* the same of a file, NULL if it cannot be read */
 int ishex(const char *s, size_t n); /* exactly n hex digits */
 
 int run(char *const *argv, char **out); /* wait for a program; its exit status and all output */
@@ -155,6 +169,9 @@ void dlrun(Dls *d, const char *what);
  * strip: number of leading path components to drop (after prefix handling). */
 void unzip(const char *archive, const char *dst, const char *prefix, const char *const *excl, int strip);
 char *zipread(const char *archive, const char *name); /* one member, or NULL if there is none */
+/* Several at once, which is a lot faster. names is NULL-terminated, out[i] gets what zipread() returns
+ * for names[i]. It is done as soon as it has names[0], the others may be NULL then. */
+void zipreads(const char *archive, const char *const *names, char **out);
 /* Create zip from the contents of dir, skipping relative names starting with any excl entry. */
 void zipdir(const char *archive, const char *dir, const char *const *excl);
 /* Merge the archives in srcs; later ones win, META-INF/ of srcs[0] is dropped. For legacy jar mods. */

@@ -1,10 +1,11 @@
 /* See LICENSE file for copyright and license details. */
 #include "test.h"
 #include <errno.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #ifdef __SANITIZE_ADDRESS__
-extern int __asan_option_detect_stack_use_after_return;
-__attribute__((constructor)) static void nofake(void) { __asan_option_detect_stack_use_after_return = 0; }
 #endif
 static int
 findidx(const Insts *is, const char *id)
@@ -14,6 +15,28 @@ findidx(const Insts *is, const char *id)
 		if (streq(is->v[i].id, id))
 			return (int)i;
 	return -1;
+}
+static int
+findname(const Insts *is, const char *name)
+{
+	size_t i;
+	for (i = 0; i < is->n; i++)
+		if (streq(is->v[i].name, name))
+			return (int)i;
+	return -1;
+}
+static void
+importname(const char *dir, const char *zipname, const char *name)
+{
+	Inst st = { .dir = strfmt("%s/instage", dir) };
+	char *zip = strfmt("%s/%s", dir, zipname);
+
+	rmrf(st.dir);
+	mkdirs(st.dir);
+	instset(&st, "name", name);
+	zipdir(zip, st.dir, NULL);
+	rmrf(st.dir);
+	instimport(zip);
 }
 static Json *
 groupobj(const char *group)
@@ -56,12 +79,14 @@ main(void)
 	Inst a, b, u, c, d, e, bob, lt, x, m, v, r, cp, sh1, sh2, la, fake;
 	Inst ex, im, im1, im2, deep;
 	char *p, *raw, *zip, *zip2, *stage, *bad;
+	char longname[203], failname[201];
 	Json *j, *comps;
 	struct stat st;
 	size_t i;
-	int bi;
+	int bi, wst;
+	pid_t pid;
 	mkdirs("tmp");
-	CHECK(mkdtemp(dir));
+	CHECK(tempdir(dir));
 	setenv("HOME", dir, 1); setenv("XDG_DATA_HOME", dir, 1); setenv("MCTUI_DIR", dir, 1);
 	initdirs(dir);
 	CHECK(loaderby("net.fabricmc.fabric-loader") == &loaders[0] &&
@@ -85,7 +110,7 @@ main(void)
 	CHECK(!b.loader && !b.loaderver && grouphas("Team", "Alpha-1"));
 	instcreate(&u, "a/b\\c", "1.20", NULL, NULL);
 	CHECK(streq(u.id, "a-b-c"));
-	CHECK(FAILS(instcreate(&c, "", "1.20", NULL, NULL)));
+	TRY(instcreate(&c, "", "1.20", NULL, NULL)); CHECK(failed);
 	instcreate(&c, "Mia", "1.20", NULL, NULL);
 	instsetgroup(&c, "Group2");
 	instcreate(&d, "Zed", "1.20", NULL, NULL);
@@ -126,7 +151,7 @@ main(void)
 	CHECK(raw && strstr(raw, "name=Old Name") && streq(instget(&x, "notes"), "legacy"));
 	instload(&x, "Legacy");
 	CHECK(hassuffix(x.gamedir, "/.minecraft"));
-	CHECK(FAILS(instload(&x, "../Legacy")));
+	TRY(instload(&x, "../Legacy")); CHECK(failed);
 	instload(&c, "Mia");
 	p = strfmt("%s/instance.cfg", c.dir);
 	raw = strfmt("%s[UI]\nWindowWidth=800\nname=NotGeneral\n", readfile(p, NULL));
@@ -161,6 +186,7 @@ main(void)
 	raw = "[General]\nConfigVersion=1.3\nInstanceType=OneSix\n"
 	      "name=\"A\\x0042C\"\nv=\"caf\\x00e9\"\nsemi=\"a;b\"\n"
 	      "spaces=\"  pad  \"\nhex=\"x\\x0001y\"\n"
+	      "trail=  tail  \nendbs=abc\\\nendx=\\x\n41=tail\n"
 	      "sur=\"\\xd83d\\xde00\"\ncrlf=win\r\npath=C:\\\\mods\n"
 	      "dup=first\ndup=second\n[UI]\nWindowWidth=800\nname=NotGeneral\n";
 	writefile(p, raw, strlen(raw), 0644);
@@ -170,6 +196,10 @@ main(void)
 	checkcfg(&m, "semi", "a;b");
 	checkcfg(&m, "spaces", "  pad  ");
 	checkcfg(&m, "hex", "x\001y");
+	checkcfg(&m, "trail", "tail");
+	checkcfg(&m, "endbs", "abc\\");
+	checkcfg(&m, "endx", "x");
+	checkcfg(&m, "41", "tail");
 	checkcfg(&m, "sur", "\xf0\x9f\x98\x80");
 	checkcfg(&m, "crlf", "win");
 	checkcfg(&m, "path", "C:\\mods");
@@ -253,18 +283,41 @@ main(void)
 	CHECK(!groupobj("Shared") && grouphas("Other", sh1.id));
 	instsetgroup(&sh1, "");
 	CHECK(!groupobj("Other"));
+	raw = "{\"formatVersion\":1,\"groups\":[]}";
+	writefile(datapath("instgroups.json"), raw, strlen(raw), 0644);
+	instsetgroup(&sh1, "FixedA");
+	CHECK(grouphas("FixedA", sh1.id));
+	raw = "{\"formatVersion\":1,\"groups\":\"bad\"}";
+	writefile(datapath("instgroups.json"), raw, strlen(raw), 0644);
+	instsetgroup(&sh1, "FixedB");
+	CHECK(grouphas("FixedB", sh1.id) && !groupobj("FixedA"));
+	raw = "{\"formatVersion\":1,\"groups\":{"
+	      "\"G1\":{\"hidden\":false,\"instances\":[\"Old\",\"Old\"]},"
+	      "\"G2\":{\"hidden\":false,\"instances\":[\"Old\"]},"
+	      "\"G3\":{\"hidden\":false,\"instances\":[\"OtherId\"]}}}";
+	writefile(datapath("instgroups.json"), raw, strlen(raw), 0644);
+	instload(&x, "Old");
+	CHECK(streq(x.group, "G1") && streq(x.name, "Old Name"));
+	instsetgroup(&x, "G4");
+	CHECK(!groupobj("G1") && !groupobj("G2") && grouphas("G3", "OtherId") &&
+	      grouphas("G4", "Old"));
 	instload(&la, "LinkAlias");
+	instcopy(&la, "Link Copy");
+	CHECK(lstat(datapath("instances/Link Copy"), &st) == 0 && S_ISDIR(st.st_mode));
+	CHECK(streq(instget(&la, "name"), la.name) && !streq(la.name, "Link Copy"));
+	instload(&cp, "Link Copy");
+	instdelete(&cp);
 	instdelete(&la);
 	CHECK(lstat(datapath("instances/LinkAlias"), &st) < 0 && errno == ENOENT);
 	CHECK(isdir(datapath("instances/LinkTarget")));
 	writefile(datapath("instgroups.json"), "{bad", 4, 0644);
-	CHECK(FAILS(instsetgroup(&b, "Corrupt")));
+	TRY(instsetgroup(&b, "Corrupt")); CHECK(failed);
 	raw = readfile(datapath("instgroups.json"), NULL);
 	CHECK(raw && streq(raw, "{bad"));
-	CHECK(FAILS(instcreate(&fake, "CorruptNew", "1.20", NULL, NULL)));
+	TRY(instcreate(&fake, "CorruptNew", "1.20", NULL, NULL)); CHECK(failed);
 	CHECK(!exists(datapath("instances/CorruptNew")));
 	writefile(datapath("instgroups.json"), "[1]", 3, 0644);
-	CHECK(FAILS(instsetgroup(&b, "Corrupt")));
+	TRY(instsetgroup(&b, "Corrupt")); CHECK(failed);
 	rmrf(datapath("instgroups.json"));
 	instcreate(&ex, "Export Me", "1.20.1", loaderby("fabric"), "0.16.9");
 	instset(&ex, "notes", "keep me");
@@ -303,7 +356,7 @@ main(void)
 	instimport(zip);
 	instload(&im2, "Export Me");
 	CHECK(streq(im2.name, "Export Me") && !instget(&im2, "PreLaunchCommand"));
-	CHECK(FAILS(instimport("")));
+	TRY(instimport("")); CHECK(failed);
 	stage = strfmt("%s/stage", dir);
 	mkdirs(strfmt("%s/Inner", stage));
 	raw = "[General]\nConfigVersion=1.3\nInstanceType=OneSix\n"
@@ -331,10 +384,64 @@ main(void)
 	CHECK(raw && !strstr(raw, "PreLaunchCommand") && !strstr(raw, "JavaPath"));
 	CHECK(!strstr(raw, "WrapperCommand") && !strstr(raw, "PostExitCommand"));
 	CHECK(!strstr(raw, "OverrideCommands") && !strstr(raw, "OverrideJavaLocation"));
-	CHECK(FAILS(instimport(strfmt("%s/missing.zip", dir))));
+	TRY(instimport(strfmt("%s/missing.zip", dir))); CHECK(failed);
 	bad = strfmt("%s/bad.zip", dir);
 	writefile(bad, "not a zip", 9, 0644);
-	CHECK(FAILS(instimport(bad)));
+	TRY(instimport(bad)); CHECK(failed);
+	instimport(zip);
+	instload(&im, "Export Me-3");
+	CHECK(streq(im.name, "Export Me") && !exists(datapath("instances/.import")));
+	importname(dir, "weird.zip", "a/b\\c..\x01\x1f\x7f");
+	is = (Insts){ 0 };
+	instlist(&is);
+	bi = findname(&is, "a/b\\c..\x01\x1f\x7f");
+	CHECK(bi >= 0 && streq(is.v[bi].id, "a-b-c..---") && safename(is.v[bi].id));
+	importname(dir, "dot.zip", "../.hidden");
+	is = (Insts){ 0 };
+	instlist(&is);
+	bi = findname(&is, "../.hidden");
+	CHECK(bi >= 0 && safename(is.v[bi].id));
+	longname[0] = '\0';
+	for (i = 0; i < 99; i++)
+		strcat(longname, "\xc3\xa9");
+	strcat(longname, "\xf0\x9f\x98\x80");
+	CHECK(strlen(longname) == 202);
+	importname(dir, "utf8.zip", longname);
+	is = (Insts){ 0 };
+	instlist(&is);
+	bi = findname(&is, longname);
+	CHECK(bi >= 0 && strlen(is.v[bi].id) == 198 &&
+	      !strncmp(is.v[bi].id, longname, 198) && safename(is.v[bi].id));
+	memset(failname, 'F', 200);
+	failname[200] = '\0';
+	pid = fork();
+	if (pid == 0) {
+		struct rlimit rl = { 200, 200 };
+		signal(SIGXFSZ, SIG_IGN);
+		if (setrlimit(RLIMIT_FSIZE, &rl) < 0)
+			_exit(2);
+		TRY(instcreate(&fake, failname, "1.20", NULL, NULL));
+		_exit(failed ? 0 : 1);
+	}
+	CHECK(pid > 0 && waitpid(pid, &wst, 0) == pid && WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	CHECK(!exists(datapath("instances/%s", failname)));
+	instcreate(&fake, "After Fail", "1.20", NULL, NULL);
+	CHECK(!exists(datapath("instances/.new")) && exists(fake.dir));
+	pid = fork();
+	if (pid == 0) {
+		struct rlimit rl = { 0, 0 };
+		signal(SIGXFSZ, SIG_IGN);
+		if (setrlimit(RLIMIT_FSIZE, &rl) < 0)
+			_exit(2);
+		TRY(instcopy(&a, "Failed Copy"));
+		_exit(failed ? 0 : 1);
+	}
+	CHECK(pid > 0 && waitpid(pid, &wst, 0) == pid && WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	CHECK(!exists(datapath("instances/Failed Copy")));
+	instcopy(&a, "Failed Copy");
+	instload(&cp, "Failed Copy");
+	CHECK(streq(cp.name, "Failed Copy") && exists(cp.dir) &&
+	      !exists(datapath("instances/.copy")));
 	is = (Insts){ 0 };
 	instlist(&is);
 	for (i = 0; i < is.n; i++)

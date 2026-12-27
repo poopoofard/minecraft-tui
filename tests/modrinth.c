@@ -1,34 +1,37 @@
 /* See LICENSE file for copyright and license details. */
 #include "test.h"
-const char *__asan_default_options(void) { return "detect_leaks=0:detect_stack_use_after_return=0"; }
 #include <curl/curl.h>
 #include <stdarg.h>
 /* Minimal libcurl stub: answers from memory, so no test touches the network. */
 #undef curl_easy_setopt
 #undef curl_easy_getinfo
 static int netreq;
-struct E { char *url; FILE *f; void *priv; long code; CURLcode res; int done, sent; struct E *next; };  struct M { struct E *h; CURLMsg msg; };
+struct E { char *url; void *f; curl_write_callback w; void *priv; long code; CURLcode res; int done, sent; struct E *next; };  struct M { struct E *h; CURLMsg msg; };
 static const char *answer(const char *u, long *c) {
     *c = 200;
     if (strstr(u, "127.0.0.1:1")) return *c = 0, NULL;
     if (strstr(u, "/search")) return "{\"hits\":[{\"project_id\":\"p1\"}]}";
-    if (strstr(u, "/project/")) return "[{\"id\":\"v2\",\"project_id\":\"proj1\",\"version_type\":\"release\",\"files\":[{\"filename\":\"x.jar\",\"url\":\"https://cdn.example/x.jar\",\"size\":0}]}]";
+    if (strstr(u, "/project/gone/")) return *c = 404, "{}";
+    if (strstr(u, "/project/")) return "[{\"id\":\"v2\",\"project_id\":\"proj1\",\"version_type\":\"release\",\"files\":[{\"filename\":\"x.jar\",\"url\":\"https://cdn.example/x.jar\",\"size\":0,\"hashes\":{\"sha1\":\"c2a6b03f190dfb2b4aa91f8af8d477a9bc3401dc\"}}]}]";
     return strstr(u, "/version/") ? "{\"project_id\":\"dep1\"}" : "new";
 }
 static void sendbody(struct E *e) {
     const char *b = answer(e->url, &e->code);
     netreq++; e->res = b ? CURLE_OK : CURLE_COULDNT_CONNECT;
-    if (b) fputs(b, e->f);
+    if (b && e->w) e->w((char *)b, 1, strlen(b), e->f);
+    else if (b) fputs(b, e->f);
 }
 CURL *curl_easy_init(void) { return (CURL *)xcalloc(1, sizeof(struct E)); }
 CURLcode curl_easy_setopt(CURL *c, CURLoption o, ...) {
     struct E *e = (void *)c; va_list ap; va_start(ap, o);
     if (o == CURLOPT_URL) e->url = va_arg(ap, char *);
-    else if (o == CURLOPT_WRITEDATA) e->f = va_arg(ap, FILE *);
+    else if (o == CURLOPT_WRITEDATA) e->f = va_arg(ap, void *);
+    else if (o == CURLOPT_WRITEFUNCTION) e->w = va_arg(ap, curl_write_callback);
     else if (o == CURLOPT_PRIVATE) e->priv = va_arg(ap, void *);
     else (void)va_arg(ap, void *);
     va_end(ap); return CURLE_OK;
 }
+void curl_easy_reset(CURL *c) { memset((void *)c, 0, sizeof(struct E)); }
 CURLcode curl_easy_perform(CURL *c) { sendbody((void *)c); return ((struct E *)c)->res; }
 void curl_easy_cleanup(CURL *c) { (void)c; }
 CURLcode curl_easy_getinfo(CURL *c, CURLINFO i, ...) {
@@ -88,7 +91,7 @@ static const Json *ver(const char *proj, const char *id, const char *file, const
 static void testinstall(const Inst *in) {
     char *p = strfmt("%s/mods/sample.jar.disabled", in->gamedir);
     char *d = strfmt("%s/mods/sample2.jar.disabled", in->gamedir);
-    const char *r;
+    const char *r, *s, *keep;
 
     mkdirs(strfmt("%s/mods", in->gamedir));
     mkfile(p, "old");
@@ -102,6 +105,18 @@ static void testinstall(const Inst *in) {
     CHECK(!exists(strfmt("%s/mods/sample.jar", in->gamedir)) && !exists(d));
     checkrec(in, "proj1", "sample2.jar", "v2");
     CHECK(mrupdate(in, CMODS) == 0);
+    /* one that fails does not keep the others from being updated */
+    mkfile(strfmt("%s/mods/gone.jar", in->gamedir), "gone");
+    s = strfmt("%s/mctui-mods.json", in->dir);
+    keep = readfile(s, NULL);
+    p = "{\"gone\":{\"file\":\"gone.jar\",\"version\":\"g1\",\"kind\":0},"
+        "\"proj1\":{\"file\":\"sample2.jar\",\"version\":\"v1\",\"kind\":0}}";
+    writefile(s, p, strlen(p), 0644);
+    TRY(mrupdate(in, CMODS)); CHECK(failed && strstr(errstr, "1 updated, 1 failed: gone.jar: "));
+    checkrec(in, "proj1", "x.jar", "v2");
+    CHECK(exists(strfmt("%s/mods/gone.jar", in->gamedir)));
+    rmrf(strfmt("%s/mods/gone.jar", in->gamedir)); rmrf(strfmt("%s/mods/x.jar", in->gamedir));
+    writefile(s, keep, strlen(keep), 0644);
     /* same file name, new version: failure must keep old file and record */
     p = strfmt("%s/mods/replace.jar.disabled", in->gamedir);
     mkfile(p, "old");
@@ -110,11 +125,11 @@ static void testinstall(const Inst *in) {
     rmrf(p);
     p = strfmt("%s/mods/replace.jar", in->gamedir);
     mkfile(p, "old");
-    CHECK(FAILS(mrinstall(in, CMODS, ver("repl", "r2", "replace.jar", "https://127.0.0.1:1/replace.jar"))));
+    TRY(mrinstall(in, CMODS, ver("repl", "r2", "replace.jar", "https://127.0.0.1:1/replace.jar"))); CHECK(failed);
     CHECK(streq(readfile(p, NULL), "old"));
     checkrec(in, "repl", "replace.jar", "r1");
-    CHECK(FAILS(mrinstall(in, CMODS, ver("repl", "r3", "../escape.jar", "https://cdn.example/e.jar"))));
-    CHECK(FAILS(mrinstall(in, CMODS, ver("repl", "r2", "replace.jar", "http://cdn.example/ok.jar"))));
+    TRY(mrinstall(in, CMODS, ver("repl", "r3", "../escape.jar", "https://cdn.example/e.jar"))); CHECK(failed);
+    TRY(mrinstall(in, CMODS, ver("repl", "r2", "replace.jar", "http://cdn.example/ok.jar"))); CHECK(failed);
 }
 int main(void) {
     static const char *const badidx[] = {
@@ -147,7 +162,7 @@ int main(void) {
             { "mods/evil.jar", okdl, badhex, "1" }, { "mods/evil.jar", okdl, "", "1" },
         };
         mkdirs("tmp"); atexit(cleanup);
-        CHECK(tmpbase = base = mkdtemp(tpl));
+        CHECK(tmpbase = base = tempdir(tpl));
         data = strfmt("%s/data", base);
         mkdirs(data);
         initdirs(data);
@@ -160,22 +175,22 @@ int main(void) {
                 badf[i].size ? badf[i].size : "");
             arch = mkpack(base, strfmt("bf%zu", i), idx, 0, 0);
             netreq = 0;
-            CHECK(FAILS(mrpackimport(arch)));
+            TRY(mrpackimport(arch)); CHECK(failed);
             CHECK(netreq == 0);
             noinst();
         }
     }
     for (i = 0; i < LEN(badidx); i++) {
         netreq = 0;
-        CHECK(FAILS(mrpackimport(mkpack(base, strfmt("bi%zu", i), badidx[i], 0, 0))));
+        TRY(mrpackimport(mkpack(base, strfmt("bi%zu", i), badidx[i], 0, 0))); CHECK(failed);
         CHECK(netreq == 0);
         noinst();
     }
     arch = mkpack(base, "noname", "{\"formatVersion\":1,\"game\":\"minecraft\",\"dependencies\":{\"minecraft\":\"1.20.1\"},\"files\":[]}", 0, 0);
-    CHECK(FAILS(mrpackimport(arch)));
+    TRY(mrpackimport(arch)); CHECK(failed);
     noinst();
     /* failure after instcreate removes the instance again */
-    CHECK(FAILS(mrpackimport(mkpack(base, "unzip", evilidx, 1, 1))));
+    TRY(mrpackimport(mkpack(base, "unzip", evilidx, 1, 1))); CHECK(failed);
     noinst();
     arch = mkpack(base, "valid", valididx, 1, 0);
     netreq = 0;
@@ -190,7 +205,7 @@ int main(void) {
     CHECK(!exists(strfmt("%s/mods/server.jar", is.v[0].gamedir)));
     CHECK(!exists(strfmt("%s/mctui-mods.json", is.v[0].dir)));
     testinstall(&is.v[0]);
-    CHECK(FAILS(mrpackinstall(jparse("{\"files\":[{\"filename\":\"x.jar\","
-        "\"url\":\"http://cdn.modrinth.com/x.jar\"}]}"))));
+    TRY(mrpackinstall(jparse("{\"files\":[{\"filename\":\"x.jar\","
+        "\"url\":\"http://cdn.modrinth.com/x.jar\"}]}"))); CHECK(failed);
     return 0;
 }
