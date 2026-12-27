@@ -15,7 +15,8 @@ typedef struct {
 } Game;
 
 static volatile sig_atomic_t child; /* the running game or command */
-static volatile sig_atomic_t stopped; /* SIGTERM arrived before the game finished starting */
+static volatile sig_atomic_t stopped; /* SIGTERM or ^C arrived before the game finished starting */
+static int notifyfd = -1; /* where launch() waits for the supervisor to have the lock */
 
 /* value of a setting whose Override... switch is on, or NULL */
 static char *
@@ -264,13 +265,13 @@ launchargv(Strv *sv, const Inst *in, const Json *a, int mode, const char *world,
 	setenv("INST_JAVA", java.path, 1); /* for the user's commands */
 }
 
-/* SIGTERM asks the game to quit; if it hangs doing that, or on a second one, it is killed */
+/* SIGTERM and ^C ask the game to quit; if it hangs doing that, or on a second one, it is killed */
 static void
 stop(int sig)
 {
 	int olderr = errno;
 
-	if (sig == SIGTERM)
+	if (sig == SIGTERM || sig == SIGINT)
 		stopped = 1;
 	if (!child) {
 		errno = olderr;
@@ -289,11 +290,13 @@ spawn(const Inst *in, char *const *argv)
 {
 	sigset_t set, old;
 	pid_t pid;
-	int st;
+	int st, group = getsid(0) == getpid() && tcgetpgrp(0) < 0 &&
+	    tcgetpgrp(1) < 0 && tcgetpgrp(2) < 0;
 
 	fflush(NULL);
 	sigemptyset(&set);
 	sigaddset(&set, SIGTERM);
+	sigaddset(&set, SIGINT);
 	sigaddset(&set, SIGALRM);
 	sigprocmask(SIG_BLOCK, &set, &old);
 	if (stopped) {
@@ -309,7 +312,7 @@ spawn(const Inst *in, char *const *argv)
 		signal(SIGALRM, SIG_DFL);
 		signal(SIGINT, SIG_DFL);
 		signal(SIGPIPE, SIG_DFL);
-		if (getsid(0) == getppid()) /* on a terminal it has to stay in the foreground */
+		if (group) /* unless it has a terminal, where it has to stay in the foreground */
 			setpgid(0, 0);
 		if (chdir(in->gamedir) == 0) {
 			sigprocmask(SIG_SETMASK, &old, NULL);
@@ -318,7 +321,7 @@ spawn(const Inst *in, char *const *argv)
 		fprintf(stderr, "%s: %s\n", argv[0], strerror(errno));
 		_exit(127);
 	}
-	if (getsid(0) == getpid())
+	if (group)
 		setpgid(pid, pid);
 	child = pid;
 	sigprocmask(SIG_SETMASK, &old, NULL);
@@ -360,6 +363,16 @@ openpid(const Inst *in, int flags)
 	return fd;
 }
 
+/* s is empty or what went wrong */
+static void
+notify(const char *s)
+{
+	if (write(notifyfd, s, strlen(s) + 1) < 0)
+		_exit(1); /* launch() is gone */
+	close(notifyfd);
+	notifyfd = -1;
+}
+
 /* what is left to do once everything is prepared, maybe in a process of its own */
 static void
 supervise(void *arg)
@@ -376,6 +389,8 @@ supervise(void *arg)
 	/* held until this process exits, launchpid() asks who has it */
 	if (fd < 0 || fcntl(fd, F_SETLK, &lock) < 0)
 		err("%s is already running", in->name);
+	if (notifyfd >= 0)
+		notify("");
 	if (!g->fg) {
 		if ((log = open(strfmt("%s/mctui.log", in->dir), O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0)
 			syserr("mctui.log");
@@ -395,7 +410,10 @@ supervise(void *arg)
 	stopped = 0;
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGALRM, &sa, NULL);
-	signal(SIGINT, SIG_IGN); /* for the game */
+	if (g->fg)
+		sigaction(SIGINT, &sa, NULL);
+	else
+		signal(SIGINT, SIG_IGN); /* for the game */
 	setenv("INST_NAME", in->name, 1);
 	setenv("INST_ID", in->id, 1);
 	setenv("INST_DIR", in->dir, 1);
@@ -418,6 +436,9 @@ void
 launch(const Inst *in, const Json *a, int mode, const char *world, const char *server, int fg)
 {
 	Game g = { .in = in, .token = mode == LONLINE && a ? jstr(a, "token") : NULL, .fg = fg };
+	char msg[sizeof errstr] = "";
+	int pfd[2];
+	ssize_t r;
 
 	if (launchpid(in))
 		err("%s is already running", in->name);
@@ -427,10 +448,27 @@ launch(const Inst *in, const Json *a, int mode, const char *world, const char *s
 	fflush(NULL); /* or the forked supervisor would write them again */
 	if (fg) {
 		supervise(&g);
-	} else if (detach()) {
-		if (try(supervise, &g) < 0)
-			fprintf(stderr, "minecraft-tui: %s\n", errstr);
-		_exit(0);
+	} else {
+		if (pipe(pfd) < 0)
+			syserr("pipe");
+		notifyfd = pfd[1];
+		if (detach()) {
+			close(pfd[0]);
+			if (try(supervise, &g) < 0) {
+				if (notifyfd >= 0)
+					notify(errstr);
+				else
+					fprintf(stderr, "minecraft-tui: %s\n", errstr);
+			}
+			_exit(0);
+		}
+		close(pfd[1]);
+		notifyfd = -1;
+		while ((r = read(pfd[0], msg, sizeof msg - 1)) < 0 && errno == EINTR)
+			;
+		close(pfd[0]);
+		if (r <= 0 || *msg)
+			err("%s", r > 0 ? msg : "the game's supervisor died");
 	}
 }
 

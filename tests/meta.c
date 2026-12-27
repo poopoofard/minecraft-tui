@@ -294,7 +294,7 @@ misc_test(void)
 	Profile q = { 0 };
 	Vers v1 = { 0 }, v2 = { 0 }, v3 = { 0 }, vb = { 0 };
 	char *hash = "0123456789abcdef0123456789abcdef01234567", *s;
-	size_t i;
+	size_t i, cnt;
 	cache("test.vers", NULL, "{\"versions\":[{\"version\":\"v-good\",\"type\":\"release\",\"releaseTime"
 	"\":\"2020-01-02T03:04:05+00:00\",\"recommended\":true,\"requires\":[{\"uid\":\"net.minecraft\",\"e"
 	"quals\":\"1.20.1\"}]},{\"version\":\"v-other\",\"type\":\"snapshot\",\"releaseTime\":\"2021-05-06T"
@@ -316,6 +316,14 @@ misc_test(void)
 	CHECK(badmeta(&in, "6", "\"assetIndex\":{\"id\":\"../x\",\"url\":\"u\"}") < 0);
 	CHECK(badmeta(&in, "7", "\"requires\":[{\"uid\":\"../x\"}]") < 0);
 	CHECK(badmeta(&in, "8", "\"requires\":[{\"uid\":\"x\",\"equals\":\"../y\"}]") < 0);
+	/* a library and its natives entry do not put the jar on the classpath twice */
+	CHECK(badmeta(&in, "9", "\"libraries\":[{\"name\":\"t:d:1.0\",\"downloads\":{\"artifact\":"
+	    "{\"url\":\"u1\"}}},{\"name\":\"t:d:1.0\",\"natives\":{\"linux\":\"natives-linux\"},"
+	    "\"downloads\":{\"artifact\":{\"url\":\"u1\"},\"classifiers\":{\"natives-linux\":"
+	    "{\"url\":\"u2\"}}}}]") == 0);
+	for (i = cnt = 0; i < badp.classpath.n; i++)
+		cnt += streq(badp.classpath.v[i], datapath("libraries/t/d/1.0/d-1.0.jar"));
+	CHECK(cnt == 1);
 	/* slashes in coordinates and artifact.path are accepted, but stay inside libraries/ */
 	CHECK(badmeta(&in, "1", "\"libraries\":[{\"name\":\"bad/group:art:1.0\"}]") == 0);
 	CHECK(badmeta(&in, "3", "\"libraries\":[{\"name\":\"g:art:1.0:../x\"}]") == 0);

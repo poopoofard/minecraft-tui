@@ -144,7 +144,8 @@ int main(void) {
         "\"fileSize\":1}],\"dependencies\":{\"minecraft\":\"1.20.1\",\"fabric-loader\":\"0.15.11\"}}";
     static const char evilidx[] = "{\"formatVersion\":1,\"game\":\"minecraft\",\"name\":\"Evil\","
         "\"files\":[],\"dependencies\":{\"minecraft\":\"1.20.1\"}}";
-    char tpl[] = "tmp/modrinthXXXXXX", badhex[41];
+    static char tpl[] = "tmp/modrinthXXXXXX"; /* cleanup() needs it after main() */
+    char badhex[41];
     char *base, *arch, *data, *idx;
     const Loader *fabric;
     Insts is = { 0 };
@@ -207,5 +208,14 @@ int main(void) {
     testinstall(&is.v[0]);
     TRY(mrpackinstall(jparse("{\"files\":[{\"filename\":\"x.jar\","
         "\"url\":\"http://cdn.modrinth.com/x.jar\"}]}"))); CHECK(failed);
+    /* a failed download or import does not leave the temporary pack behind */
+    TRY(mrpackinstall(jparse("{\"files\":[{\"filename\":\"x.jar\","
+        "\"url\":\"https://cdn.example/x.jar\",\"hashes\":{\"sha1\":"
+        "\"c2a6b03f190dfb2b4aa91f8af8d477a9bc3401dc\"}}]}"))); CHECK(failed);
+    CHECK(!exists(datapath("tmp")));
+    TRY(mrpackinstall(jparse("{\"files\":[{\"filename\":\"x.jar\","
+        "\"url\":\"https://127.0.0.1:1/x.jar\",\"hashes\":{\"sha1\":"
+        "\"c2a6b03f190dfb2b4aa91f8af8d477a9bc3401dc\"}}]}"))); CHECK(failed);
+    CHECK(!exists(datapath("tmp")));
     return 0;
 }

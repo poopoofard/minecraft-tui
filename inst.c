@@ -64,7 +64,7 @@ cfgfind(char *l, const char *key, char **end)
 		*end = l + strcspn(l, "\n");
 		*end += **end == '\n';
 		if (*l == '[')
-			general = !strncmp(l, "[General]", 9);
+			general = !strncasecmp(l, "[General]", 9);
 		if (general && !strncmp(l, key, n) && l[n + strspn(l + n, " \t")] == '=')
 			return l;
 	}
@@ -106,6 +106,8 @@ cfgget(char *s, const char *key)
 	}
 	*o = '\0';
 	*end = saved;
+	if (out[0] == '@' && out[1] == '@') /* a plain @ starts a type */
+		memmove(out, out + 1, strlen(out));
 	return *out ? out : NULL;
 }
 
@@ -130,13 +132,22 @@ instset(const Inst *in, const char *key, const char *val)
 	while ((l = cfgfind(buf, key, &end)))
 		memmove(l, end, strlen(end) + 1);
 	if (val && *val) {
-		for (esc = o = xcalloc(strlen(val) + 1, 6); *val; val++)
+		esc = o = xcalloc(strlen(val) + 2, 6);
+		if (*val == '@')
+			*o++ = '@';
+		for (; *val; val++)
 			if ((unsigned char)*val < 0x20)
 				o += sprintf(o, *val == '\n' ? "\\n" : "\\x%x\"\"", *val);
 			else
 				o += sprintf(o, strchr("\\\"", *val) ? "\\%c" : "%c", *val);
-		l = strncmp(buf, "[General]", 9) ? buf : buf + strcspn(buf, "\n");
-		buf = strfmt("[General]\n%s=\"%s\"\n%s", key, esc, l + (*l == '\n'));
+		for (l = buf; *l && strncasecmp(l, "[General]", 9); l += *l == '\n')
+			l += strcspn(l, "\n");
+		if (*l) {
+			end = l + strcspn(l, "\n");
+			buf = strfmt("%.*s\n%s=\"%s\"%s", (int)(end - buf), buf, key, esc, *end ? end : "\n");
+		} else {
+			buf = strfmt("[General]\n%s=\"%s\"\n%s", key, esc, buf);
+		}
 	}
 	writefile(path, buf, strlen(buf), 0644);
 }
@@ -292,24 +303,58 @@ instsetversion(const Inst *in, const char *mcver, const Loader *loader, const ch
 	jsave(path, root, 0644);
 }
 
-void
-instcreate(Inst *in, const char *name, const char *mcver, const Loader *loader, const char *loaderver)
+static void
+rmtmp(void *path)
 {
+	rmrf(path);
+}
+
+/* run fn; if it fails remove the temporary dir and fail with the same error */
+static void
+tmpop(void (*fn)(void *), void *arg, const char *tmp)
+{
+	char msg[sizeof errstr];
+
+	if (!try(fn, arg))
+		return;
+	strcpy(msg, errstr);
+	try(rmtmp, (void *)tmp);
+	err("%s", msg);
+}
+
+typedef struct {
+	Inst *in;
+	const char *name, *mcver, *loaderver;
+	const Loader *loader;
+} Create;
+
+static void
+mkcreate(void *arg)
+{
+	Create *c = arg;
 	char *tmp = datapath("instances/.new"), *id;
 
 	rmrf(tmp);
-	id = newid(name);
+	id = newid(c->name);
 	loadgroups(); /* an error in that file should not come halfway */
-	*in = (Inst){ .dir = tmp };
-	mkdirs(strfmt("%s/minecraft", in->dir));
-	instsetversion(in, mcver, loader, loaderver);
-	instset(in, "ConfigVersion", "1.3");
-	instset(in, "InstanceType", "OneSix");
-	instset(in, "iconKey", "default");
-	instset(in, "name", name);
+	*c->in = (Inst){ .dir = tmp };
+	mkdirs(strfmt("%s/minecraft", c->in->dir));
+	instsetversion(c->in, c->mcver, c->loader, c->loaderver);
+	instset(c->in, "ConfigVersion", "1.3");
+	instset(c->in, "InstanceType", "OneSix");
+	instset(c->in, "iconKey", "default");
+	instset(c->in, "name", c->name);
 	if (rename(tmp, datapath("instances/%s", id)) < 0)
 		syserr(tmp);
-	instload(in, id);
+	instload(c->in, id);
+}
+
+void
+instcreate(Inst *in, const char *name, const char *mcver, const Loader *loader, const char *loaderver)
+{
+	Create c = { .in = in, .name = name, .mcver = mcver, .loader = loader, .loaderver = loaderver };
+
+	tmpop(mkcreate, &c, datapath("instances/.new"));
 }
 
 void
@@ -326,28 +371,43 @@ instsetgroup(const Inst *in, const char *group)
 	jsave(datapath("instgroups.json"), root, 0644);
 }
 
-void
-instcopy(const Inst *in, const char *newname)
+typedef struct {
+	const Inst *in;
+	const char *newname;
+} Copy;
+
+static void
+mkcopy(void *arg)
 {
 	static const char *const keys[] = { "totalTimePlayed", "lastTimePlayed", "lastLaunchTime" };
+	Copy *c = arg;
 	char *tmp = datapath("instances/.copy"), *dir;
 	Inst new = { 0 };
 	size_t i;
 
 	rmrf(tmp);
-	new.id = newid(newname);
+	loadgroups(); /* an error in that file should not come halfway */
+	new.id = newid(c->newname);
 	new.dir = tmp;
-	cprf(abspath(in->dir), new.dir); /* it may be a symlink */
+	cprf(abspath(c->in->dir), new.dir); /* it may be a symlink */
 	unlink(strfmt("%s/mctui.pid", new.dir));
 	unlink(strfmt("%s/mctui.log", new.dir));
 	for (i = 0; i < LEN(keys); i++)
 		instset(&new, keys[i], NULL);
-	instset(&new, "name", newname);
+	instset(&new, "name", c->newname);
 	dir = datapath("instances/%s", new.id);
 	if (rename(tmp, dir) < 0)
 		syserr(dir);
 	new.dir = dir;
-	instsetgroup(&new, in->group);
+	instsetgroup(&new, c->in->group);
+}
+
+void
+instcopy(const Inst *in, const char *newname)
+{
+	Copy c = { in, newname };
+
+	tmpop(mkcopy, &c, datapath("instances/.copy"));
 }
 
 void
@@ -369,14 +429,15 @@ instexport(const Inst *in, const char *zippath)
 	zipdir(zippath, in->dir, excl);
 }
 
-void
-instimport(const char *zippath)
+static void
+mkimport(void *arg)
 {
 	/* these would run whatever the archive's author likes */
 	static const char *const bad[] = {
 		"PreLaunchCommand", "WrapperCommand", "PostExitCommand", "JavaPath", "OverrideCommands",
 		"OverrideJavaLocation"
 	};
+	const char *zippath = arg;
 	char *tmp = datapath("instances/.import"), *name;
 	Inst in = { .dir = tmp };
 	Strv names = { 0 };
@@ -401,4 +462,10 @@ instimport(const char *zippath)
 	if (rename(in.dir, datapath("instances/%s", newid(name))) < 0)
 		syserr(in.dir);
 	rmrf(tmp);
+}
+
+void
+instimport(const char *zippath)
+{
+	tmpop(mkimport, (void *)zippath, datapath("instances/.import"));
 }

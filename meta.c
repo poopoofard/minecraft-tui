@@ -189,7 +189,7 @@ addfile(Profile *p, Strv *list, const Dl *f)
 {
 	if (f->url)
 		dladd(&p->dls, f->url, f->path, f->sum, f->size, f->exec);
-	if (f->path && list)
+	if (f->path && list && !strvhas(list, f->path)) /* natives often repeat their library */
 		strvpush(list, f->path);
 	return f->path;
 }

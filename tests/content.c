@@ -54,7 +54,7 @@ static void
 testmods(const char *dir, const Inst *in, const char *mods)
 {
 	static const struct { const char *f, *n, *v; int en; } t[] = {
-		{ "mcarr.jar", "Aa", "0.1", 1 }, { "badfab.jar", "badfab.jar", NULL, 1 },
+		{ "mcarr.jar", "Aa", "0.1", 1 }, { "badfab.jar", "Bad Mod", NULL, 1 },
 		{ "broken.jar", "broken.jar", NULL, 1 }, { "fabric.jar", "Fa", "1.2", 1 },
 		{ "forge.jar", "Fo", "1", 1 }, { "jarmiss.jar", "Ja", NULL, 1 },
 		{ "jarver.jar", "Jv", "4.5.6", 1 }, { "neo.jar", "Ne", "3.0", 1 },
@@ -224,6 +224,61 @@ testmeta(const char *game)
 	CHECK(c && streq(c->name, "Big") && streq(c->version, "3"));
 }
 
+static void
+testrealmeta(const char *game)
+{
+	static const struct { const char *f, *n, *v; } t[] = {
+		{ "depver.jar", "DepVer", "4.2" },
+		{ "descver.jar", "DescVer", "5.2" },
+		{ "escquote.jar", "A \"B\" C", "6.2" },
+		{ "legacyboth.jar", "NewForge", "2.0" },
+		{ "lit.jar", "Lit Mod", "2.3" },
+		{ "manlow.jar", "ManLow", "7.7" },
+		{ "manspace.jar", "ManSpc", "8.8" },
+		{ "mixmods.jar", "One", NULL },
+		{ "triple.jar", "Triple Mod", "1.2" }
+	};
+	Inst in = { .id = "test", .name = "test", .dir = game, .gamedir = game };
+	Contents cs = { 0 };
+	Content *c;
+	char *mods = strfmt("%s/mods", game);
+	size_t i;
+
+	mkdirs(mods);
+	MKJAR(mods, "triple.jar", "META-INF/mods.toml",
+	      "[[mods]]\nmodId=\"x\"\ndisplayName = \"\"\"Triple Mod\"\"\"\n"
+	      "version = \"\"\"1.2\"\"\"\n");
+	MKJAR(mods, "lit.jar", "META-INF/mods.toml",
+	      "[[mods]]\ndisplayName = '''Lit Mod'''\nversion = '''2.3'''\n");
+	MKJAR(mods, "descver.jar", "META-INF/mods.toml",
+	      "[[mods]]\nmodId=\"x\"\ndescription='''\nversion = \"fake\"\n'''\n"
+	      "displayName=\"DescVer\"\nversion=\"5.2\"\n");
+	MKJAR(mods, "escquote.jar", "META-INF/mods.toml",
+	      "[[mods]]\ndisplayName = \"A \\\"B\\\" C\"\nversion=\"6.2\"\n");
+	MKJAR(mods, "depver.jar", "META-INF/mods.toml",
+	      "modLoader=\"javafml\"\n[[dependencies.x]]\nmodId=\"forge\"\nversion=\"9.9\"\n"
+	      "[[mods]]\nmodId=\"x\"\ndisplayName=\"DepVer\"\nversion=\"4.2\"\n");
+	MKJAR(mods, "mixmods.jar", "META-INF/mods.toml",
+	      "[[mods]]\nmodId=\"a\"\ndisplayName=\"One\"\n"
+	      "[[mods]]\nmodId=\"b\"\ndisplayName=\"Two\"\nversion=\"2\"\n");
+	mkjar(mods, "manlow.jar", "META-INF/mods.toml",
+	      "[[mods]]\ndisplayName=\"ManLow\"\nversion=\"${file.jarVersion}\"\n",
+	      "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nimplementation-version: 7.7\n\n");
+	mkjar(mods, "manspace.jar", "META-INF/mods.toml",
+	      "[[mods]]\ndisplayName=\"ManSpc\"\nversion=\"${file.jarVersion}\"\n",
+	      "META-INF/MANIFEST.MF", "Implementation-Version:   8.8\r\n");
+	mkjar(mods, "legacyboth.jar", "mcmod.info",
+	      "[{\"name\":\"OldLegacy\",\"version\":\"0.1\"}]",
+	      "META-INF/mods.toml", "[[mods]]\ndisplayName=\"NewForge\"\nversion=\"2.0\"\n");
+	clist(&cs, &in, CMODS);
+	CHECK(cs.n == LEN(t));
+	for (i = 0; i < LEN(t); i++) {
+		c = findc(&cs, t[i].f);
+		CHECK(c && streq(c->name, t[i].n) &&
+		      (t[i].v ? streq(c->version, t[i].v) : !c->version));
+	}
+}
+
 int
 main(void)
 {
@@ -241,6 +296,9 @@ main(void)
 	game = strfmt("%s/meta", dir);
 	mkdirs(game);
 	testmeta(game);
+	game = strfmt("%s/meta2", dir);
+	mkdirs(game);
+	testrealmeta(game);
 	game = strfmt("%s/none", dir); in.dir = in.gamedir = game;
 	clist(&cs, &in, CMODS); CHECK(cs.n == 0);
 	clist(&cs, &in, CWORLD); CHECK(cs.n == 0);

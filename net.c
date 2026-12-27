@@ -296,13 +296,38 @@ static void
 dlloop(void *arg)
 {
 	Batch *b = arg;
-	Dl *v = b->d->v, *d;
+	Dl *v = b->d->v, *d, *k;
 	CURLMsg *msg;
+	char *skip;
 	size_t next = 0, i;
 	long now;
 	int active = 0, n;
 
-	while (done < total && !tick(NULL, 0, 0, 0, 0)) {
+	if (!b->d->n)
+		return;
+	/* merge duplicates and count the files already present before the first progress call */
+	skip = xcalloc(b->d->n, 1);
+	done = total = 0;
+	for (i = 0; i < b->d->n; ) {
+		k = &v[i];
+		total++;
+		for (i++; i < b->d->n && !strcmp(v[i].path, k->path); i++) {
+			if (!k->sum && v[i].sum)
+				k->sum = v[i].sum;
+			if (k->size <= 0 && v[i].size > 0)
+				k->size = v[i].size;
+			if (v[i].exec)
+				k->exec = 1;
+			skip[i] = 1;
+		}
+		if (valid(k, k->path, 0)) {
+			if (k->exec)
+				chmod(k->path, 0755);
+			skip[k - v] = 1;
+			done++;
+		}
+	}
+	while (!cancelled) {
 		now = nowms();
 		for (i = 0; i < b->nwait && active < MAX(maxconns, 1); ) {
 			if (b->waitat[i] <= now) {
@@ -315,17 +340,11 @@ dlloop(void *arg)
 			}
 		}
 		for (; active < MAX(maxconns, 1) && next < b->d->n; next++) {
+			if (skip[next])
+				continue;
 			d = &v[next];
-			if (next && !strcmp(d->path, d[-1].path)) {
-				total--;
-			} else if (valid(d, d->path, 0)) {
-				if (d->exec)
-					chmod(d->path, 0755);
-				total--;
-			} else {
-				start(b->m, d);
-				active++;
-			}
+			start(b->m, d);
+			active++;
 		}
 		curl_multi_perform(b->m, &n);
 		while ((msg = curl_multi_info_read(b->m, &n))) {
@@ -333,6 +352,8 @@ dlloop(void *arg)
 			finish(b, d, msg->data.result);
 			active -= !d->easy;
 		}
+		if (tick(NULL, 0, 0, 0, 0) || done >= total)
+			break;
 		curl_multi_poll(b->m, NULL, 0, active || b->nwait ? 100 : 0, NULL);
 	}
 	if (cancelled)

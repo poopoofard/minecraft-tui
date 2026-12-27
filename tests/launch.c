@@ -1,7 +1,9 @@
 /* See LICENSE file for copyright and license details. */
 #include "test.h"
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 static void putfile(const char *path, const char *s, mode_t mode) { writefile(path, s, strlen(s), mode); }
 static char *mkartifact(const char *name, const char *rel, const char *data)
 {
@@ -263,6 +265,7 @@ static void testrun(Inst *in, Json *a, const char *java)
 		fputs("PARENTBUF", stdout); /* must not reach the child's log */
 	}
 	launch(in, a, LONLINE, NULL, NULL, 0);
+	CHECK(launchpid(in) > 0);
 	fflush(stdout);
 	if (saved >= 0) {
 		dup2(saved, 1);
@@ -282,6 +285,46 @@ static void testrun(Inst *in, Json *a, const char *java)
 	CHECK(exists(strfmt("%s/premarker", in->gamedir)) && exists(strfmt("%s/postmarker", in->gamedir)));
 	CHECK((s = instget(in, "lastLaunchTime")) && strtol(s, NULL, 10) > 0);
 	unlink(path);
+}
+static void testfg(Inst *in, Json *a)
+{
+	char *mark = strfmt("%s/intmarker", in->gamedir), *sleepsec = strfmt("%s/sleepsec", in->gamedir);
+	pid_t pid;
+	int i, st = 0, done = 0;
+
+	unlink(strfmt("%s/started", in->gamedir));
+	unlink(mark);
+	putfile(sleepsec, "10", 0644);
+	fflush(NULL);
+	if (!(pid = fork())) {
+		launch(in, a, LONLINE, NULL, NULL, 1);
+		_exit(0);
+	}
+	CHECK(pid > 0);
+	for (i = 0; i < 500 && !exists(strfmt("%s/started", in->gamedir)); i++) usleep(20000);
+	CHECK(exists(strfmt("%s/started", in->gamedir)) && launchpid(in) == pid);
+	kill(pid, SIGINT);
+	for (i = 0; i < 500; i++) {
+		if (waitpid(pid, &st, WNOHANG) == pid) {
+			done = 1;
+			break;
+		}
+		usleep(20000);
+	}
+	if (!done) {
+		launchkill(in);
+		for (i = 0; i < 500 && !done; i++) {
+			if (waitpid(pid, &st, WNOHANG) == pid)
+				done = 1;
+			else
+				usleep(20000);
+		}
+	}
+	CHECK(done && WIFEXITED(st) && !WEXITSTATUS(st));
+	CHECK(exists(mark));
+	CHECK(launchpid(in) == 0);
+	unlink(mark);
+	unlink(sleepsec);
 }
 static void testsignal(Inst *in, Json *a)
 {
@@ -489,7 +532,8 @@ int main(void)
 	    "printf '%s\\n' \"$@\" > args.out\npwd > cwd.out\n"
 	    "{ printf '|'; env | grep '^INST_' | sort | tr '\\n' '|'; } > env.out\n"
 	    "if [ -d /proc/$$/fd ]; then ls -l /proc/$$/fd > fd.out; fi\n"
-	    "touch started\n[ -f sleepsec ] && sleep \"$(cat sleepsec)\"\nexit 0\n";
+	    "trap 'echo int > intmarker; exit 0' INT\n"
+	    "touch started\nwhile [ -f sleepsec ]; do sleep 1; done\nexit 0\n";
 	putfile(java, script, 0755);
 	instset(&in, "JavaPath", java);
 	for (i = 0; i < LEN(cfg); i++) instset(&in, cfg[i][0], cfg[i][1]);
@@ -505,6 +549,7 @@ int main(void)
 	instcreate(&forge, "Forge Test", "1.20.1", loaderby("net.minecraftforge"), "47.2.0");
 	testforge(&forge, a, java);
 	testrun(&in, a, java);
+	testfg(&in, a);
 	buf = readfile(strfmt("%s/libraries/org/test/alpha/1.0/alpha-1.0.jar", ddir), &n);
 	CHECK(buf && n == 5 && !memcmp(buf, "alpha", 5));
 	testbugs(&in, a);

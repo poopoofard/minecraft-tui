@@ -10,26 +10,70 @@ typedef struct {
 	const char *path;
 	const char *name, *version;
 	char *raw[6];
-	int slow;
+	int slow; /* 1: zipreads failed, 2: stopped early at fabric.mod.json */
 } Meta;
 
 static const char *const metanames[] = {
-	"fabric.mod.json", "quilt.mod.json", "mcmod.info",
-	"META-INF/mods.toml", "META-INF/neoforge.mods.toml", "META-INF/MANIFEST.MF", NULL
+	"fabric.mod.json", "quilt.mod.json",
+	"META-INF/mods.toml", "META-INF/neoforge.mods.toml", "mcmod.info",
+	"META-INF/MANIFEST.MF", NULL
 };
 
 const char *const contentdir[CLAST] = { "mods", "resourcepacks", "shaderpacks", "saves", "screenshots" };
 
+/* a string from the top level or the first [[mods]] table, not from its dependencies */
 static char *
 tomlget(const char *s, const char *key)
 {
-	char *copy = xstrdup(s), *l, *end, k[32], quote[2], val[256];
+	static const char esc[] = "nt\"\\", chr[] = "\n\t\"\\";
+	const char *v, *e, *t;
+	char *out, *o;
+	size_t n, q; /* length of the key and of the quotes */
+	int use = 1, seen = 0;
 
-	while ((l = strtoken(&copy, "\n")))
-		if (sscanf(l, " %31[A-Za-z] = %1[\"']%255[^\r]", k, quote, val) == 3 &&
-		    !strcmp(k, key) && (end = strchr(val, *quote)))
-			return substrdup(val, (size_t)(end - val));
+	for (; *s; s += strcspn(s, "\n"), s += *s == '\n') {
+		s += strspn(s, " \t\r");
+		if (*s == '[') {
+			t = s + strspn(s, "[ \t");
+			use = !seen && s[1] == '[' && !strncmp(t, "mods", 4) && strchr(" \t]", t[4]);
+			seen |= use;
+			continue;
+		}
+		n = strcspn(s, " \t\r\n=#");
+		v = s + n + strspn(s + n, " \t");
+		if (*v++ != '=')
+			continue;
+		v += strspn(v, " \t");
+		if (*v != '"' && *v != '\'')
+			continue;
+		q = v[1] == *v && v[2] == *v ? 3 : 1;
+		for (e = v + q; *e && (q == 3 || *e != '\n') && strncmp(e, v, q); e++)
+			if (*v == '"' && *e == '\\' && e[1])
+				e++;
+		if (!use || n != strlen(key) || strncmp(s, key, n)) {
+			s = e;
+			continue;
+		}
+		for (out = o = xcalloc((size_t)(e - v), 1), t = v + q; t < e; t++)
+			if (*v == '"' && *t == '\\' && t[1] && (s = strchr(esc, t[1])))
+				*o++ = chr[s - esc], t++;
+			else if (o > out || *t != '\n')
+				*o++ = *t;
+		return *out ? out : NULL;
+	}
 	return NULL;
+}
+
+/* the loaders accept line breaks within strings, jparse() does not */
+static Json *
+modjson(char *s)
+{
+	char *p;
+
+	for (p = s; *p; p++)
+		if ((unsigned char)*p < 0x20)
+			*p = ' ';
+	return jparse(s + (strncmp(s, "\xef\xbb\xbf", 3) ? 0 : 3));
 }
 
 static void
@@ -45,7 +89,7 @@ readall(void *arg)
 static char *
 metaread(Meta *m, size_t i)
 {
-	return m->slow ? zipread(m->path, metanames[i]) : m->raw[i];
+	return m->slow == 1 || (m->slow == 2 && !m->raw[i]) ? zipread(m->path, metanames[i]) : m->raw[i];
 }
 
 /* the name and version a mod gives itself, in the format of whichever loader it is for */
@@ -64,31 +108,40 @@ readmeta(void *arg)
 		memfree(mark); /* drop anything read before the broken member */
 	}
 	if ((s = metaread(m, 0))) {
-		j = jparse(s);
+		j = modjson(s);
 		m->name = jstr(j, "name");
 		m->version = jstr(j, "version");
-		m->slow = 1;
+		if (!m->slow)
+			m->slow = 2;
 	} else if ((s = metaread(m, 1))) {
-		j = jget(jparse(s), "quilt_loader");
+		j = jget(modjson(s), "quilt_loader");
 		m->name = jstr(jget(j, "metadata"), "name");
 		m->version = jstr(j, "version");
-	} else if ((s = metaread(m, 2))) {
-		j = jparse(s);
+	}
+	if (!m->name)
+		for (i = 0; !m->name && i < 2; i++) {
+			if (!(s = metaread(m, 2 + i)))
+				continue;
+			m->name = tomlget(s, "displayName");
+			m->version = tomlget(s, "version");
+		}
+	if (!m->name && (s = metaread(m, 4))) {
+		j = modjson(s);
 		j = j->type == JARR ? j : jget(j, "modList");
 		m->name = jstr(j ? j->child : NULL, "name");
 		m->version = jstr(j ? j->child : NULL, "version");
 	}
-	for (i = 0; !m->name && i < 2; i++) {
-		if (!(s = metaread(m, 3 + i)))
-			continue;
-		m->name = tomlget(s, "displayName");
-		m->version = tomlget(s, "version");
-	}
 	if (m->version && strstr(m->version, "${")) {
 		m->version = NULL;
 		s = metaread(m, 5);
-		if (s && (p = strstr(s, "Implementation-Version: ")))
-			m->version = substrdup(p + 24, strcspn(p + 24, "\r\n"));
+		if (s)
+			for (p = s; *p; p++)
+				if (!strncasecmp(p, "Implementation-Version:", 23)) {
+					p += 23;
+					p += strspn(p, " \t");
+					m->version = substrdup(p, strcspn(p, "\r\n"));
+					break;
+				}
 	}
 }
 

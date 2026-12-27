@@ -119,6 +119,19 @@ add(struct archive *a, const char *name, const char *data, mode_t mode,
 }
 
 static void
+adddir(struct archive *a, const char *name, mode_t mode)
+{
+	struct archive_entry *e = archive_entry_new();
+
+	archive_entry_set_pathname(e, name);
+	archive_entry_set_filetype(e, AE_IFDIR);
+	archive_entry_set_perm(e, mode);
+	CHECK(archive_write_header(a, e) == ARCHIVE_OK);
+	CHECK(archive_write_finish_entry(a) == ARCHIVE_OK);
+	archive_entry_free(e);
+}
+
+static void
 endarc(struct archive *a)
 {
 	CHECK(archive_write_close(a) == ARCHIVE_OK);
@@ -234,6 +247,31 @@ main(void)
 	TRY(unzip(p, out, "", NULL, 0)); CHECK(failed);
 	CHECK(lstat(strfmt("%s/hl", out), &st) < 0);
 
+	/* a read-only directory does not keep later files out */
+	p = strfmt("%s/rod1.tar", d);
+	a = mkarc(p, 1);
+	adddir(a, "ro/", 0555);
+	add(a, "ro/a.txt", "old", 0444, NULL, NULL);
+	endarc(a);
+	zip = strfmt("%s/rod2.tar", d);
+	a = mkarc(zip, 1);
+	add(a, "ro/b.txt", "new", 0644, NULL, NULL);
+	endarc(a);
+	out = strfmt("%s/roout", d);
+	unzip(p, out, "", NULL, 0);
+	TRY(unzip(zip, out, "", NULL, 0));
+	CHECK(!failed);
+	eq(strfmt("%s/ro/b.txt", out), "new");
+	CHECK(stat(strfmt("%s/ro", out), &st) == 0 && (st.st_mode & 0777) == 0755);
+
+	/* merging read-only directory entries works */
+	srcs[0] = p;
+	srcs[1] = zip;
+	srcs[2] = NULL;
+	zipmerge(p = strfmt("%s/romerge.zip", d), srcs);
+	ziphas(p, "ro/a.txt", "old");
+	ziphas(p, "ro/b.txt", "new");
+
 	p = strfmt("%s/outside", d);
 	mkdirs(p);
 	out = strfmt("%s/dsym", d);
@@ -290,6 +328,48 @@ main(void)
 	writefile(strfmt("%s/f", a1), "x", 1, 0644);
 	zipdir(mout, a1, NULL);
 	ziphas(mout, "f", "x");
+	{
+		const char *dn[] = { "f", "f", NULL };
+		char *o2[2] = { NULL, NULL };
+
+		zipreads(mout, dn, o2);
+		CHECK(o2[0] && !strcmp(o2[0], "x"));
+		CHECK(o2[1] && !strcmp(o2[1], "x"));
+	}
+
+	/* empty directories and mtimes survive a round trip */
+	{
+		char *sd = strfmt("%s/dirsrc", d), *od = strfmt("%s/dirout", d);
+		struct stat st1, st2;
+
+		mkdirs(strfmt("%s/empty", sd));
+		mkdirs(strfmt("%s/ro", sd));
+		writefile(strfmt("%s/ro/a", sd), "a", 1, 0444);
+		CHECK(chmod(strfmt("%s/ro", sd), 0555) == 0);
+		CHECK(stat(strfmt("%s/empty", sd), &st1) == 0);
+		zip = strfmt("%s/dirs.zip", d);
+		zipdir(zip, sd, NULL);
+		unzip(zip, od, "", NULL, 0);
+		CHECK(isdir(strfmt("%s/empty", od)));
+		CHECK(stat(strfmt("%s/empty", od), &st2) == 0 && st1.st_mtime == st2.st_mtime);
+		CHECK(stat(strfmt("%s/ro", od), &st2) == 0 && (st2.st_mode & 0777) == 0755);
+		chmod(strfmt("%s/ro", sd), 0755);
+	}
+
+	/* replacing an existing read-only archive works */
+	{
+		char *sd = strfmt("%s/rosrc", d), *rz = strfmt("%s/ro.zip", d);
+
+		mkdirs(sd);
+		writefile(strfmt("%s/f", sd), "one", 3, 0644);
+		zipdir(rz, sd, NULL);
+		CHECK(chmod(rz, 0444) == 0);
+		writefile(strfmt("%s/f", sd), "two", 3, 0644);
+		zipdir(rz, sd, NULL);
+		ziphas(rz, "f", "two");
+		CHECK(stat(rz, &st) == 0 && (st.st_mode & 0777) == 0444);
+		chmod(rz, 0644);
+	}
 	testatomic(d);
 
 	/* the archive and its temporary file are never included */

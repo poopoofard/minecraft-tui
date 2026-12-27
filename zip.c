@@ -108,6 +108,8 @@ unzip(const char *archive, const char *dst, const char *prefix, const char *cons
 		}
 		if (!(archive_entry_perm(e) & 0777))
 			archive_entry_set_perm(e, archive_entry_filetype(e) == AE_IFDIR ? 0755 : 0644);
+		if (archive_entry_filetype(e) == AE_IFDIR) /* else nothing can be added or deleted later */
+			archive_entry_set_perm(e, archive_entry_perm(e) | 0700);
 		archive_entry_set_pathname(e, strfmt("%s/%s", dst, name));
 		check(rd, archive_read_extract2(rd, e, wr), archive);
 		memfree(mark);
@@ -141,7 +143,7 @@ void
 zipreads(const char *archive, const char *const *names, char **out)
 {
 	struct archive_entry *e;
-	size_t i, left;
+	size_t i, j, left;
 
 	for (left = 0; names[left]; left++)
 		out[left] = NULL;
@@ -150,7 +152,11 @@ zipreads(const char *archive, const char *const *names, char **out)
 		for (i = 0; names[i]; i++)
 			if (!out[i] && !strcmp(archive_entry_pathname(e), names[i])) {
 				out[i] = readentry(archive, names[i]);
-				left--;
+				for (j = 0; names[j]; j++)
+					if (!out[j] && !strcmp(names[j], names[i])) {
+						out[j] = out[i];
+						left--;
+					}
 				break;
 			}
 }
@@ -225,7 +231,18 @@ addtree(const char *archive, const char *tmp, const char *dir, const char *rel,
 			continue;
 		}
 		if (S_ISDIR(st.st_mode)) {
-			addtree(archive, tmp, dir, strfmt("%s/", name), excl);
+			char *dn = strfmt("%s/", name);
+
+			if (!excluded(dn, excl)) {
+				e = archive_entry_new();
+				archive_entry_copy_stat(e, &st);
+				archive_entry_set_pathname(e, dn);
+				archive_entry_set_size(e, 0);
+				r = archive_write_header(wr, e);
+				archive_entry_free(e);
+				check(wr, r == ARCHIVE_WARN ? 0 : r, archive);
+			}
+			addtree(archive, tmp, dir, dn, excl);
 		} else if (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) {
 			e = archive_entry_new();
 			archive_entry_copy_stat(e, &st);
@@ -281,13 +298,6 @@ zipdir(const char *archive, const char *dir, const char *const *excl)
 		umask(mask);
 		mode = 0666 & ~mask;
 	}
-	if (fchmod(fd, mode) < 0) {
-		e = errno;
-		close(fd);
-		unlink(z.tmp);
-		errno = e;
-		syserr(z.tmp);
-	}
 	if (close(fd) < 0) {
 		e = errno;
 		unlink(z.tmp);
@@ -299,6 +309,12 @@ zipdir(const char *archive, const char *dir, const char *const *excl)
 		wr = NULL;
 		unlink(z.tmp);
 		err("%s", errstr);
+	}
+	if (chmod(z.tmp, mode) < 0) {
+		e = errno;
+		unlink(z.tmp);
+		errno = e;
+		syserr(z.tmp);
 	}
 	if (rename(z.tmp, archive) < 0) {
 		e = errno;

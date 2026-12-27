@@ -139,6 +139,18 @@ cancelhook(const char *what, long done, long total)
 	return 1;
 }
 
+static int progcalls;
+static long progd, progt, firstprogt;
+static int
+recordhook(const char *what, long done, long total)
+{
+	if (!progcalls++)
+		firstprogt = total;
+	progd = done;
+	progt = total;
+	return 0;
+}
+
 static void
 checkcontent(const char *path, const char *want)
 {
@@ -229,6 +241,26 @@ main(void)
 	checkcontent(strfmt("%s/nosize.txt", dir), "hello");
 	checkcontent(strfmt("%s/skip.txt", dir), "cached");
 	CHECK(!exists(strfmt("%s/nosize.txt.part", dir)));
+	d = (Dls){ 0 };
+
+	/* duplicates merge their fields; progress counts every unique file once and ends at done == total */
+	snprintf(path, sizeof path, "%s/pre.txt", dir);
+	writefile(path, "hello", 5, 0644);
+	dladd(&d, "http://127.0.0.1:1/bad", xstrdup(path), NULL, 5, 0);
+	snprintf(path, sizeof path, "%s/merge.txt", dir);
+	dladd(&d, strfmt("%s/small/1", base), xstrdup(path), hash("SHA1", "small-1", 7), 0, 0);
+	dladd(&d, strfmt("%s/missing", base), xstrdup(path), NULL, 7, 1);
+	snprintf(path, sizeof path, "%s/p0.txt", dir);
+	dladd(&d, strfmt("%s/small/0", base), xstrdup(path), hash("SHA1", "small-0", 7), 7, 0);
+	progcalls = 0;
+	progress = recordhook;
+	TRY(dlrun(&d, "prog")); CHECK(!failed);
+	progress = NULL;
+	CHECK(progcalls > 0 && firstprogt == 3 && progd == 3 && progt == 3);
+	checkcontent(strfmt("%s/pre.txt", dir), "hello");
+	checkcontent(strfmt("%s/p0.txt", dir), "small-0");
+	checkcontent(strfmt("%s/merge.txt", dir), "small-1");
+	CHECK(stat(strfmt("%s/merge.txt", dir), &st) == 0 && (st.st_mode & 0777) == 0755);
 	d = (Dls){ 0 };
 
 	snprintf(url, sizeof url, "%s/gone", base);

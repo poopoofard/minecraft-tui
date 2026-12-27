@@ -213,6 +213,28 @@ main(void)
 	raw = readfile(p, NULL);
 	CHECK(strstr(raw, "newkey=") < strstr(raw, "[UI]"));
 	checkcfg(&m, "newkey", "z");
+	mkdirs(datapath("instances/qtcfg"));
+	p = datapath("instances/qtcfg/instance.cfg");
+	raw = "[UI]\nWindowWidth=800\n[general]\n"
+	      "name=\"N; C\"\nat=@@home\nsemi=x;c\n";
+	writefile(p, raw, strlen(raw), 0644);
+	instload(&m, "qtcfg");
+	CHECK(streq(m.name, "N; C"));
+	checkcfg(&m, "name", "N; C");
+	checkcfg(&m, "at", "@home");
+	checkcfg(&m, "semi", "x;c");
+	instset(&m, "at", "@home");
+	raw = readfile(p, NULL);
+	CHECK(raw && strstr(raw, "at=\"@@home\"\n") && !strstr(raw, "[General]"));
+	{
+		char *q = raw;
+		int ng = 0;
+		while ((q = strstr(q, "eneral]"))) { ng++; q++; }
+		CHECK(ng == 1);
+	}
+	CHECK(strstr(raw, "[UI]") && strstr(raw, "WindowWidth=800"));
+	checkcfg(&m, "at", "@home");
+	checkcfg(&m, "name", "N; C");
 	instcreate(&v, "VersionTest", "1.18", loaderby("fabric"), "0.14");
 	p = strfmt("%s/mmc-pack.json", v.dir);
 	raw = "{\"components\":["
@@ -315,7 +337,9 @@ main(void)
 	raw = readfile(datapath("instgroups.json"), NULL);
 	CHECK(raw && streq(raw, "{bad"));
 	TRY(instcreate(&fake, "CorruptNew", "1.20", NULL, NULL)); CHECK(failed);
-	CHECK(!exists(datapath("instances/CorruptNew")));
+	CHECK(!exists(datapath("instances/CorruptNew")) && !exists(datapath("instances/.new")));
+	TRY(instcopy(&b, "Corrupt Copy")); CHECK(failed);
+	CHECK(!exists(datapath("instances/Corrupt Copy")) && !exists(datapath("instances/.copy")));
 	writefile(datapath("instgroups.json"), "[1]", 3, 0644);
 	TRY(instsetgroup(&b, "Corrupt")); CHECK(failed);
 	rmrf(datapath("instgroups.json"));
@@ -385,6 +409,7 @@ main(void)
 	CHECK(!strstr(raw, "WrapperCommand") && !strstr(raw, "PostExitCommand"));
 	CHECK(!strstr(raw, "OverrideCommands") && !strstr(raw, "OverrideJavaLocation"));
 	TRY(instimport(strfmt("%s/missing.zip", dir))); CHECK(failed);
+	CHECK(!exists(datapath("instances/.import")));
 	bad = strfmt("%s/bad.zip", dir);
 	writefile(bad, "not a zip", 9, 0644);
 	TRY(instimport(bad)); CHECK(failed);
@@ -424,7 +449,7 @@ main(void)
 		_exit(failed ? 0 : 1);
 	}
 	CHECK(pid > 0 && waitpid(pid, &wst, 0) == pid && WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
-	CHECK(!exists(datapath("instances/%s", failname)));
+	CHECK(!exists(datapath("instances/%s", failname)) && !exists(datapath("instances/.new")));
 	instcreate(&fake, "After Fail", "1.20", NULL, NULL);
 	CHECK(!exists(datapath("instances/.new")) && exists(fake.dir));
 	pid = fork();
@@ -437,7 +462,7 @@ main(void)
 		_exit(failed ? 0 : 1);
 	}
 	CHECK(pid > 0 && waitpid(pid, &wst, 0) == pid && WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
-	CHECK(!exists(datapath("instances/Failed Copy")));
+	CHECK(!exists(datapath("instances/Failed Copy")) && !exists(datapath("instances/.copy")));
 	instcopy(&a, "Failed Copy");
 	instload(&cp, "Failed Copy");
 	CHECK(streq(cp.name, "Failed Copy") && exists(cp.dir) &&

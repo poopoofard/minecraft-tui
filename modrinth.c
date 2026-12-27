@@ -290,12 +290,25 @@ mrpackimport(const char *path)
 	}
 }
 
+static void
+mrpackunpack(void *arg)
+{
+	const Json *version = arg;
+	char *tmp = datapath("tmp");
+
+	mrpackimport(strfmt("%s/%s", tmp, getfile(version, tmp)));
+}
+
 void
 mrpackinstall(const Json *version)
 {
-	char *tmp = datapath("tmp");
+	char *tmp = datapath("tmp"), e[sizeof errstr];
 
 	rmrf(tmp);
-	mrpackimport(strfmt("%s/%s", tmp, getfile(version, tmp)));
+	if (try(mrpackunpack, (void *)version) < 0) {
+		strcpy(e, errstr);
+		rmrf(tmp);
+		err("%s", e);
+	}
 	rmrf(tmp);
 }

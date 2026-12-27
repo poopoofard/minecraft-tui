@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <strings.h>
+#include <unistd.h>
 #include <wchar.h>
 #include <wctype.h>
 #include "mctui.h"
@@ -70,6 +71,16 @@ line(int y, int col, const char *s)
 	put(y, x, COLS - x, right);
 }
 
+/* there was no key; without a terminal there will never be one */
+static void
+nokey(void)
+{
+	if (!isatty(0)) {
+		endwin();
+		exit(1);
+	}
+}
+
 static char *
 prompt(const char *label, const char *init)
 {
@@ -100,8 +111,10 @@ prompt(const char *label, const char *init)
 		mvaddwstr(LINES - 1, x, buf + start);
 		move(LINES - 1, x + (int)w);
 		refresh();
-		if ((r = get_wch(&key)) == ERR)
+		if ((r = get_wch(&key)) == ERR) {
+			nokey();
 			continue;
+		}
 		from = cur; /* what is between this and cur gets deleted */
 		if (key == '\n' || key == '\r' || (r == KEY_CODE_YES && key == KEY_ENTER) || key == 27) {
 			break;
@@ -236,8 +249,10 @@ uilist(List *l)
 		l->was[strcspn(l->was, "\t")] = '\0';
 		draw(l);
 		timeout(uitimeout);
-		if ((key = getch()) == ERR)
+		if ((key = getch()) == ERR) {
+			nokey();
 			return ERR;
+		}
 		if (key == KEY_RESIZE)
 			continue;
 		uimsg(ColNorm, "");
@@ -302,7 +317,9 @@ uiconfirm(const char *fmt, ...)
 	do {
 		line(LINES - 1, ColNorm, strfmt("%s [y/N]", buf));
 		refresh();
-	} while ((key = getch()) == KEY_RESIZE || key == ERR);
+		if ((key = getch()) == ERR)
+			nokey();
+	} while (key == KEY_RESIZE || key == ERR);
 	if (key != 'y' && key != 'Y')
 		err("%s", "");
 }
@@ -324,6 +341,8 @@ uiinit(void)
 	short i;
 
 	setlocale(LC_CTYPE, ""); /* others would change how numbers are read */
+	if (!isatty(0) || !isatty(1))
+		err("standard input and output have to be a terminal");
 	initscr();
 	set_escdelay(25);
 	raw();
